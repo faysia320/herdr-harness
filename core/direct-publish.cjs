@@ -140,9 +140,25 @@ function publish(task, options, hooks, exec = execute) {
     let pr = open[0];
     done.pr = pr?.number ?? null;
     if (!pr || committed || same(pr.body) !== same(body)) {
+      // 새 PR 경로에서만: 같은 이름의 앞 업무 브랜치가 원격에 남아 있으면(병합 뒤 미삭제) 그 tip이 원격 main에 병합됐을 때만
+      // 조회한 OID를 조건으로 덮어쓴다. 병합되지 않은 tip은 덮어쓰지 않고 멈춘다. 기존 PR 재사용 경로는 일반 push 그대로다.
+      let lease = [];
+      if (!pr) {
+        done.stage = '원격 업무 브랜치 조회';
+        const ref = 'refs/heads/' + task.branch, mainRef = 'refs/heads/' + target;
+        const remote = Object.fromEntries(git('ls-remote', urls[0], ref, mainRef).split(/\r?\n/).filter(Boolean).map(l => l.split('\t').reverse()));
+        const tip = remote[ref];
+        const ancestor = (a, b) => { try { return git('merge-base', a, b) === a; } catch { return false; } };
+        if (tip && !ancestor(tip, done.head)) {
+          check(remote[mainRef], '원격에 ' + target + ' 브랜치가 없어 업무 브랜치 tip ' + tip + '의 병합 여부를 확인할 수 없다.');
+          git('fetch', '-q', '--no-tags', '--no-write-fetch-head', urls[0], mainRef);
+          check(ancestor(tip, remote[mainRef]), '원격 업무 브랜치 ' + task.branch + '의 tip ' + tip + '이 원격 ' + target + '에 병합되지 않아 덮어쓰지 않는다.');
+          lease = ['--force-with-lease=' + ref + ':' + tip];
+        }
+      }
       done.stage = 'push';
       // 사용자의 push.followTags 설정을 물려받지 않고 승인된 업무 브랜치만 올린다. 같은 head의 본문 갱신은 push하지 않는다.
-      if (!pr || committed) run('git', ['push', '--no-follow-tags', 'origin', done.head + ':refs/heads/' + task.branch]);
+      if (!pr || committed) run('git', ['push', '--no-follow-tags', ...lease, 'origin', done.head + ':refs/heads/' + task.branch]);
       done.stage = pr ? 'PR 본문 갱신' : 'PR 생성';
       const scratch = mkdtempSync(join(tmpdir(), 'herdr-publish-'));
       try {

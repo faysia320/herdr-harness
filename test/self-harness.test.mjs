@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { build, root } from '../scripts/build.mjs';
 import { adapter, git, samePath } from '../.agents/harness/repository.mjs';
 import { archiveKeep } from '../.agents/harness/cleanup.mjs';
@@ -912,6 +913,8 @@ test('HH direct-publish: QA 후보만 커밋·push·PR 생성해 ci로 연결하
   let pushFails = false, open = [], created = null;
   const head = () => git(task.worktree, 'rev-parse', 'HEAD');
   const exec = (cwd, file, args, options) => {
+    // 새 PR 경로의 원격 업무 브랜치 조회도 같은 bare 저장소로 보낸다.
+    if (args[0] === 'ls-remote' || args[0] === 'fetch') return execute(cwd, file, args.map(a => /^https:\/\/github\.com\//.test(a) ? bare : a), options);
     if (file !== 'gh' && args[0] !== 'push') return execute(cwd, file, args, options);
     remote.push(file === 'gh' ? args.slice(0, 2).join(' ') : args.join(' '));
     if (file !== 'gh') {
@@ -1021,6 +1024,83 @@ test('HH direct-publish: QA 후보만 커밋·push·PR 생성해 ci로 연결하
   open = [{ number: 9, url: result.url, isCrossRepository: false, isDraft: false, headRefOid: commit, baseRefName: 'main', body: 'stale evidence' }];
   const before = remote.length, third = await direct();
   assert.deepEqual([third.reusedPr, third.attached.phase, remote.slice(before), created.body], [true, 'ci', ['pr list', 'pr edit'], body]);
+});
+
+test('HH direct-publish 브랜치 재사용: 원격 main에 병합된 앞 업무 tip만 조회한 OID lease로 덮어쓰고, 미병합·경합·열린 PR은 보존한다', async t => {
+  const load = createRequire(import.meta.url);
+  const { publish, execute } = load(join(built.release, 'core/direct-publish.cjs'));
+  if (!/force-with-lease/.test(publish.toString())) return;
+  const repo = mkdtempSync(join(tmpdir(), 'hh-reuse-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const bare = join(repo, '.git', 'origin.git'), url = 'https://github.com/fixture/hh.git', branch = 'feat/SW-0227', ref = 'refs/heads/' + branch;
+  git(repo, 'init', '-q', '-b', 'main');
+  for (const [k, v] of [['user.name', 'HH fixture'], ['user.email', 'fixture@example.invalid'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git(repo, 'config', k, v);
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'init', '-q', '--bare', bare);
+  git(repo, 'remote', 'add', 'origin', url);
+  git(repo, 'push', '-q', bare, 'main');
+  // 앞 업무 커밋은 원격에만 있다(로컬에 없는 객체도 원격 main을 받아 판정하는지 본다).
+  const tree = git(bare, 'rev-parse', base + '^{tree}');
+  const remoteCommit = (message, ...parents) => git(bare, 'commit-tree', tree, ...parents.flatMap(p => ['-p', p]), '-m', message);
+  const previous = remoteCommit('previous task', base), merged = remoteCommit('merge previous', base, previous), stray = remoteCommit('unmerged', base);
+  git(bare, 'update-ref', 'refs/heads/main', merged);
+  git(repo, 'switch', '-qc', branch, base);
+  const bytes = Buffer.from('second task\n');
+  writeFileSync(join(repo, 'candidate.txt'), bytes);
+  git(repo, 'add', 'candidate.txt');
+  git(repo, 'commit', '-qm', 'candidate');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const tip = () => git(bare, 'rev-parse', ref);
+  let open = [], calls = [], beforePush = null, attached = [];
+  const exec = (cwd, file, args, options) => {
+    if (file === 'gh') {
+      calls.push(args.slice(0, 2).join(' '));
+      return args[1] === 'list' ? JSON.stringify(open) : 'https://github.com/fixture/hh/pull/1\n';
+    }
+    if (args[0] === 'remote' && args[1] === 'get-url') return url + '\n';
+    if (args[0] === 'ls-remote' || args[0] === 'push') calls.push(args.join(' '));
+    if (args[0] === 'push') beforePush?.();
+    return execute(cwd, file, args.map(a => a === url || a === 'origin' ? bare : a), options);
+  };
+  const task = { id: 'HH-031', title: 'Second task', worktree: repo, branch, base,
+    candidate: { head, fingerprint: 'fixture', paths: [{ path: 'candidate.txt', mode: '100644', status: 'A', sha256: createHash('sha256').update(bytes).digest('hex') }] },
+    x_flow: { version: 2, phase: 'publish', authorization: 'fixture', plan: {}, verification: { verdict: 'PASS', candidate: 'fixture', criteria: [], checks: [] } } };
+  const go = (remoteTip, prs = []) => {
+    if (remoteTip) git(bare, 'update-ref', ref, remoteTip); else spawnSync('git', ['update-ref', '-d', ref], { cwd: bare });
+    open = prs; calls = []; attached = [];
+    return publish(task, { repository: 'fixture/hh', envelope: 'none', summary: 'Second task', qa: { token: 'fixture' } },
+      { checkCandidate() {}, checkCommitted() {}, attach: n => { attached.push(n); } }, exec);
+  };
+  const plain = 'push --no-follow-tags origin ' + head + ':' + ref;
+  const lsRemote = 'ls-remote ' + url + ' ' + ref + ' refs/heads/main';
+
+  // AC1: 열린 PR이 없고 앞 업무 tip이 원격 main에 병합됐으면 조회한 OID lease로 덮어쓰고 새 PR을 만든다.
+  assert.throws(() => git(repo, 'cat-file', '-e', previous));
+  assert.equal(go(previous).pr, 1);
+  assert.deepEqual([calls, tip(), attached], [['pr list', lsRemote,
+    'push --no-follow-tags --force-with-lease=' + ref + ':' + previous + ' origin ' + head + ':' + ref, 'pr create'], head, [1]]);
+  // AC2: 병합되지 않은 tip은 덮어쓰지 않고 원인을 알리며 PR을 만들지 않는다.
+  assert.throws(() => go(stray), new RegExp('게시 중단\\(원격 업무 브랜치 조회\\): .*tip ' + stray + '이 원격 main에 병합되지 않아 덮어쓰지 않는다'));
+  assert.deepEqual([calls, tip(), attached], [['pr list', lsRemote], stray, []]);
+  // AC2: 재사용할 수 없는 열린 PR(draft)이 있으면 조회·push 전에 PR 번호와 함께 멈춘다.
+  assert.throws(() => go(previous, [{ number: 7, isCrossRepository: false, isDraft: true, headRefOid: previous, baseRefName: 'main', body: 'x' }]), /게시 중단\(기존 PR 조회\).*#7/);
+  assert.deepEqual([calls, tip()], [['pr list'], previous]);
+  // AC3: 조회 뒤 push 직전에 ref가 제3의 커밋으로 움직이면 lease가 거절되고 그 커밋은 보존되며 PR 생성·연결이 없다.
+  const third = remoteCommit('third', previous);
+  beforePush = () => git(bare, 'update-ref', ref, third);
+  assert.throws(() => go(previous), /게시 중단\(push\)/);
+  beforePush = null;
+  assert.deepEqual([calls.filter(c => c.startsWith('pr ')), tip(), attached], [['pr list'], third, []]);
+  // AC4: 원격 브랜치가 없는 최초 게시와 같은 SHA 재시도는 일반 push다.
+  go(null);
+  assert.deepEqual([calls, tip()], [['pr list', lsRemote, plain, 'pr create'], head]);
+  go(head);
+  assert.deepEqual([calls, tip()], [['pr list', lsRemote, plain, 'pr create'], head]);
+  // AC4: 기존 열린 PR 재사용(이미 커밋된 후보)은 조회 없이 일반 push하고 본문을 갱신한다.
+  const reused = go(base, [{ number: 5, url: 'https://github.com/fixture/hh/pull/5', isCrossRepository: false, isDraft: false, headRefOid: base, baseRefName: 'main', body: 'old' }]);
+  assert.deepEqual([reused.reusedPr, calls, attached], [true, ['pr list', plain, 'pr edit'], [5]]);
+  assert.equal(tip(), head);
 });
 
 test('HH revalidate 재구현: 병합한 main으로 기준을 옮겨 수집하고, 이미 커밋된 후보를 기존 PR에 push·본문 갱신·연결한다', async t => {
