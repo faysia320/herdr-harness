@@ -11,7 +11,8 @@ const STAGES = ['research', 'architect', 'implement', 'qa'];
 // 산출물 대기: HH stderr «아직 실행 중이다», SW stderr·VDP stdout JSON·VP stdout «아직 작업 중»(모두 exit 2).
 const WAITING = /아직 (?:실행|작업) 중/;
 // 감시기 여러 개가 같은 대장을 쓰면 잠금이 겹친다. 아무것도 바뀌지 않았으므로 다음 주기에 다시 시도한다.
-const BUSY = /대장 잠금이 사용 중/;
+// HH «대장 잠금이 사용 중», SW·VDP «작업 대장 잠금(<경로>)을 얻지 못했다», VP «대장 락을 얻지 못했습니다».
+const BUSY = /대장 잠금이 사용 중|작업 대장 잠금\(.*\)을 얻지 못했다|대장 락을 얻지 못했습니다/;
 const json = text => { try { return JSON.parse(text); } catch { return undefined; } };
 
 // 반환 {code, result}. code 1은 Lead·사용자 판단이 필요한 정지 또는 대기 상한, 2는 CLI 오류·예상 밖 응답이다.
@@ -26,7 +27,16 @@ export async function watch({ id, hh, cli, sleep, now, deadline, interval = 3000
   const late = what => now() >= deadline ? stop(1, t, `대기 상한 도달: ${what}`) : undefined;
   show();
   for (;;) {
-    if (!t) return fail('show', r);
+    if (!t) {
+      if (r.code === 0 || !BUSY.test(r.stdout + r.stderr)) return fail('show', r);
+      const again = () => late('조회가 대장 잠금을 얻지 못했다.');
+      if (again()) return again();
+      log({ id, waiting: 'ledger-lock', command: 'show' });
+      await sleep(interval);
+      if (again()) return again();
+      show();
+      continue;
+    }
     if (['DONE', 'FAILED', 'BLOCKED'].includes(t.state)) return stop(1, t, `상태 ${t.state}`);
     // AC 승인·결정·진단·게시 차단 등은 awaiting으로, 게시(publish) 이후는 v2 phase로 드러난다.
     if (t.awaiting) return stop(1, t, `대기 ${t.awaiting}`);
