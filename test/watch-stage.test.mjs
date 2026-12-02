@@ -47,6 +47,43 @@ test('대장 잠금 충돌은 수집·위임 모두 다음 주기에 다시 시�
   assert.deepEqual([r.code, r.result.state, r.sleeps, r.left], [1, 'DONE', [30000, 30000], 0]);
 });
 
+// SW·VDP는 경로(공백·괄호 포함 가능)를 괄호에 넣고 exit 2, VP는 HarnessError로 exit 1 또는 2를 낸다.
+const LOCKS = [
+  ['SW', err(2, 'swh: 작업 대장 잠금(E:/SW (test)/ledger.lock)을 얻지 못했다.')],
+  ['VDP', err(2, '', '{"error":"vdh: 작업 대장 잠금(E:\\\\VDP\\\\.harness\\\\ledger.lock)을 얻지 못했다."}')],
+  ['VP exit 2', err(2, '대장 락을 얻지 못했습니다: E:/VP/.harness/ledger.lock')],
+  ['VP exit 1', err(1, 'herdr_harness: 대장 락을 얻지 못했습니다: E:/VP/.harness/ledger.lock')],
+];
+for (const [who, lock] of LOCKS) {
+  test(`${who} 대장 잠금 경합은 collect·dispatch를 다음 주기에 다시 시도한다`, async () => {
+    const busy = task({ current: { run: 0 } }), next = task({ state: 'QA', pending: 'qa' });
+    const r = await run([
+      [show, ok(busy)], [collect, lock], [show, ok(busy)], [show, ok(busy)],
+      [collect, ok({})], [show, ok(next)],
+      [decisions, ok([])], [['dispatch', 'T-1', 'qa'], lock], [show, ok(next)],
+      [decisions, ok([])], [['dispatch', 'T-1', 'qa'], ok({})], [show, ok(task({ state: 'DONE' }))],
+    ]);
+    assert.deepEqual([r.code, r.result.state, r.result.dispatched, r.sleeps, r.left], [1, 'DONE', ['qa'], [30000, 30000], 0]);
+  });
+
+  test(`${who} 대장 잠금 경합의 show 실패는 다시 조회하고 성공한 수집·위임을 반복하지 않는다`, async () => {
+    const busy = task({ current: { run: 0 } }), next = task({ state: 'QA', pending: 'qa' });
+    const r = await run([
+      [show, lock], [show, ok(busy)],
+      [collect, ok({})], [show, lock], [show, ok(next)],
+      [decisions, ok([])], [['dispatch', 'T-1', 'qa'], ok({})], [show, lock], [show, ok(task({ state: 'DONE' }))],
+    ]);
+    assert.deepEqual([r.code, r.result.state, r.result.dispatched, r.sleeps, r.left], [1, 'DONE', ['qa'], [30000, 30000, 30000], 0]);
+  });
+}
+
+test('show 잠금 경합이 마감까지 이어지면 exit 1로 멈춘다', async () => {
+  // 대기에서 돌아온 시각이 마감 뒤면 다시 조회하지 않는다.
+  const r = await run([[show, LOCKS[0][1]]], { start: 40000, deadline: 60000 });
+  assert.deepEqual([r.code, r.sleeps, r.left], [1, [30000], 0]);
+  assert.match(r.result.reason, /상한.*대장 잠금/);
+});
+
 test('v2 HH repair는 단계 없이 위임하고 QA PASS 뒤 publish에서 멈춘다', async () => {
   const r = await run([
     [show, ok(task({ state: 'QA', pending: 'implement', x_flow: { version: 2, phase: 'repair' } }))],
@@ -131,6 +168,12 @@ test('CLI 오류는 exit 2로 끝난다', async () => {
   assert.match(r.result.reason, /collect 실패\(exit 2\): 현재 실행/);
   r = await run([[show, err(2, 'Lead가 아니다')]]);
   assert.equal(r.code, 2);
+  // 잠금과 무관한 show 실패·잘못된 응답, 잠금 문구가 아닌 «잠금»은 재시도하지 않는다.
+  for (const res of [err(2, '작업 대장 파일을 읽지 못했다.'), err(1, '락 파일 경로가 잘못되었습니다.'), ok({ note: '대장 락을 얻지 못했습니다' })]) {
+    r = await run([[show, res]]);
+    assert.deepEqual([r.code, r.sleeps, r.left], [2, [], 0]);
+    assert.match(r.result.reason, /show 실패/);
+  }
   r = await run([[show, ok(task({ state: 'QA', pending: 'qa' }))], [decisions, ok({})]]);
   assert.equal(r.code, 2);
   r = await run([[show, ok(task({ state: 'QA', pending: 'qa' }))], [decisions, ok([])], [['dispatch', 'T-1', 'qa'], err(2, '선행 업무가 완료되지 않았다.')]]);
