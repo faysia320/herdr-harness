@@ -1531,3 +1531,64 @@ test('대장 잠금 회수: 소유 PID가 종료된 잠금만 회수하고, 살�
     rmSync(lockFile);
   }
 });
+
+test('HH 로컬 단계 설정: launch.mjs로 show·set·reset하고 다음 위임·정책 조회가 같은 값과 지문을 기록하며 잘못된 파일이면 위임하지 않는다', async t => {
+  if (!createRequire(import.meta.url)(join(built.release, 'core/execution-policy.cjs')).stageSettings) return t.skip('고정 release가 로컬 단계 설정 이전이다.');
+  const fixture = await setup(t);
+  const { repo, main, herdr, run, launches, stored, refused, viaLauncher } = fixture;
+  const file = join(repo, '.local/store/stage-settings.json'), saved = process.env.HERDR_STAGE_SETTINGS;
+  process.env.HERDR_STAGE_SETTINGS = file;
+  t.after(() => { if (saved === undefined) delete process.env.HERDR_STAGE_SETTINGS; else process.env.HERDR_STAGE_SETTINGS = saved; });
+  const settings = (...args) => {
+    const r = viaLauncher('stage-settings', ...args);
+    return { code: r.status, out: r.status === 0 || args[0] === 'show' ? JSON.parse(r.stdout) : null, stderr: r.stderr };
+  };
+  const shown = settings('show');
+  assert.deepEqual([shown.code, shown.out.path, shown.out.exists, shown.out.stages.research.cli], [0, file, false, 'codex']);
+  const set = settings('set', 'research', '--cli', 'claude', '--model', 'claude-fable-5-2');
+  assert.equal(set.code, 0, set.stderr);
+  assert.deepEqual([set.out.before, set.out.after, set.out.applied.after], [{}, { cli: 'claude', model: 'claude-fable-5-2' }, { cli: 'claude', model: 'claude-fable-5-2', effort: 'high', fast: false }]);
+  assert.equal(settings('set', 'research', '--cli', 'codex').code, 2);
+  const policy = viaLauncher('policy', '--stage', 'research');
+  assert.equal(policy.status, 0, policy.stderr);
+  const answered = JSON.parse(policy.stdout);
+  const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
+  assert.deepEqual([answered.cli, answered.model, answered.policy.stage_settings.sha256], ['claude', 'claude-fable-5-2', sha]);
+  await run('recover');
+  const request = join(repo, '.local/request.txt');
+  writeFileSync(request, 'Local stage settings.\n');
+  const task = await main(['add','--title','Stage','--desc-file',request,'--workflow','v2','--kind','feature','--slug','stage','--authorization','fixture'],
+    { cwd: repo, terminal: 't-lead', herdr });
+  // 잘못된 파일은 위임 터미널을 띄우지 않고 대장도 바꾸지 않는다.
+  const good = readFileSync(file);
+  writeFileSync(file, '{"research":{"cli":"claude"}}');
+  const started = launches.length;
+  await refused(() => run('dispatch ' + task.id), /로컬 단계 설정이 올바르지 않아 위임하지 않는다/);
+  assert.equal(launches.length, started);
+  assert.equal(viaLauncher('policy', '--stage', 'research').status, 2);
+  writeFileSync(file, good);
+  const research = (await run('dispatch ' + task.id)).run;
+  assert.deepEqual([research.cli, research.model], ['claude', 'claude-fable-5-2']);
+  const argv = launches.at(-1);
+  assert.deepEqual(argv.slice(argv.indexOf('--') + 1, argv.indexOf('--') + 8), ['claude', '--model', 'claude-fable-5-2', '--effort', 'high', '--permission-mode', 'auto']);
+  const record = fixture.ledger().tasks[task.id].runs[0].x_execution_policy;
+  assert.deepEqual(record.stage_settings, { path: file, sha256: sha, input: { cli: 'claude', model: 'claude-fable-5-2' } });
+  assert.deepEqual(record.applied, answered.policy.applied);
+  assert.deepEqual({ ...record, release: undefined, fast: undefined }, { ...answered.policy, profile: record.profile, release: undefined, fast: undefined });
+  // 진행 중 실행은 바뀌지 않는다. 다음 조회만 새 파일을 읽는다.
+  const before = stored()[0];
+  assert.equal(settings('reset', 'research').code, 0);
+  assert.equal(stored()[0], before);
+  assert.equal(JSON.parse(viaLauncher('policy', '--stage', 'research').stdout).cli, 'codex');
+  const reset = settings('reset');
+  assert.deepEqual([reset.code, reset.out.after], [0, {}]);
+  // 잘못된 공유 설정 중에도 이미 시작한 회차는 수집되고, 다음 위임만 거부된다.
+  writeFileSync(file, '{"qa":{"fast":"off"}}');
+  writeJson(join(research.dir, 'research.json'), { run: research.token, summary: 'stage settings', planned_files: ['tracked.txt'] });
+  writeJson(join(research.dir, 'verification-plan.json'), focusedPlan(research.token));
+  assert.equal((await run('collect ' + task.id)).state, 'READY_TO_IMPLEMENT');
+  const waiting = launches.length;
+  await refused(() => run('dispatch ' + task.id), /로컬 단계 설정이 올바르지 않아 위임하지 않는다/);
+  assert.equal(launches.length, waiting);
+  assert.equal(settings('show').code, 2);
+});
