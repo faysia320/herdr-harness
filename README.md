@@ -202,7 +202,7 @@ rollback은 직전 소스·binding을 복원한다. 설치 이후 수동 변경�
 
 ## 위임 정책
 
-단계별 모델·effort는 [policy/workflow.json](policy/workflow.json), CLI·Fast·권한·프로필·실행 한도는 [policy/execution.json](policy/execution.json)이 정본이다. 변경 후 검사·build·설치하면 세 프로젝트에 같은 정책이 적용된다. 새 CLI는 공통 설치가 없거나 지문이 다르면 실패하며 예전 모델로 조용히 돌아가지 않는다. 이미 실행 중인 에이전트는 유지하고 다음 위임부터 적용한다. 구 checkout의 직접 CLI 호출은 설치된 command를 우회하므로 Lead는 binding의 release와 공통 launcher를 사용한다.
+단계별 모델·effort는 [policy/workflow.json](policy/workflow.json), CLI·Fast·권한·프로필·실행 한도는 [policy/execution.json](policy/execution.json)이 정본이다. 변경 후 검사·build·설치하면 세 프로젝트에 같은 정책이 적용된다. 재설치 없이 이 PC에서 단계별 CLI·모델·effort·Fast만 바꾸려면 아래 [로컬 단계 설정](#로컬-단계-설정코드-수정pr재설치-없이-바꾸기)을 쓴다. 새 CLI는 공통 설치가 없거나 지문이 다르면 실패하며 예전 모델로 조용히 돌아가지 않는다. 이미 실행 중인 에이전트는 유지하고 다음 위임부터 적용한다. 구 checkout의 직접 CLI 호출은 설치된 command를 우회하므로 Lead는 binding의 release와 공통 launcher를 사용한다.
 
 | 단계 | 모델 | 기본 effort | Fast |
 |---|---|---|---|
@@ -215,7 +215,33 @@ rollback은 직전 소스·binding을 복원한다. 설치 이후 수동 변경�
 
 사용자 지정 배치는 조사 Astra/high, 설계 Fable 5.2/high, 구현 Opus 5.5/high, QA Sol/high다. Fast는 QA에서만 켜고 나머지 단계는 끈다(2026-11-26 QA도 껐다가 2026-12-03 사용자 지시로 QA를 다시 켬). 모델의 CLI가 바뀌면 표준 `.agents/skills`·`.claude/skills` 경로와 `$`·`/` 호출도 공통 resolver가 함께 맞춘다. 저장소별 스킬 이름·인자와 사용자 지정 경로는 유지한다. Codex danger-full-access, Claude auto를 실행 인자로 지정한다. Windows의 Codex sandbox(workspace-write)에서는 하네스 단계를 수행할 수 없다. elevated는 별도 계정이라 사용자 프로필의 python·node·hc를 읽지 못한다. unelevated는 Node의 자식 프로세스(git, node --test worker)가 EPERM으로 실패하고, pnpm 저장소 잠금과 hc의 Herdr pipe에도 접근하지 못한다. 그래서 Claude 단계와 같이 OS sandbox 없이 실행한다. 쓰기 범위는 worktree와 작업 지시서 규칙으로 제한한다. Codex 셸로 쓰는 PowerShell 7은 MSI판(`C:\Program Files\PowerShell\7`)을 설치한다. Codex 승인·네트워크 등 지정하지 않은 사용자 설정은 계속 상속하며 전역 설정을 쓰지 않는다. Fast 비활성화는 Codex의 `service_tier="default"`와 Claude의 `fastMode:false`로 명시한다([Codex 설정](https://learn.chatgpt.com/docs/config-file/config-reference), [Claude Fast 설정](https://code.claude.com/docs/en/fast-mode)). Claude 하위 에이전트는 `statusLine`을 빈 명령으로 덮어 사용자 statusline을 실행하지 않는다. 짧은 실행이 끝날 때 statusline용 Git Bash가 고아로 남아 쌓이는 것을 막기 위해서다.
 
-현재 세 저장소의 `execution_overrides`는 모두 `{}`다. 앞으로 의도적 예외가 필요하면 프로젝트 config에 `execution_overrides: {"reason":"구체적인 사유", "roles":{"implement":{"effort":"medium"}}, "limits":{"max_parallel":1}}`처럼 선언한다. roles에는 모델·effort·Fast·실행 모드만, limits에는 공통 한도만 허용한다. 예전 roles의 model/args나 별도 routing은 거부하므로 중복 설정이 조용히 살아남지 않는다. 적용 순서는 공통 역할 → 프로필 effort → 명시적 저장소 예외 → 사유 있는 업무별 cli/model/effort 예외다. 업무별 예외 `task.overrides[단계] = {cli, model, effort, reason}`에서 `cli`(codex|claude)를 바꾸면 그 CLI의 모델을 함께 지정해야 하고, 실행 옵션은 새 CLI 기본(claude: permission_mode auto, codex: 공통 역할 sandbox 또는 danger-full-access)으로 채우며 Fast는 끈다. 표준 스킬 경로(`.agents`↔`.claude`)와 호출 접두사(`$`↔`/`)도 새 CLI에 맞춘다. 모델·CLI 제공자 대조는 그대로다(예: 공급자 필터로 막힌 업무 QA만 Claude로). `x_flow` 없이 부르는 정책 조회도 같은 순서로 답한다. run의 `x_execution_policy`에 정책 지문·release·예외·실제 요청 Fast를 남긴다. 이 기록은 요청값이며 실제 모델 사용 증거는 각 CLI의 evidence로 구분한다.
+현재 세 저장소의 `execution_overrides`는 모두 `{}`다. 앞으로 의도적 예외가 필요하면 프로젝트 config에 `execution_overrides: {"reason":"구체적인 사유", "roles":{"implement":{"effort":"medium"}}, "limits":{"max_parallel":1}}`처럼 선언한다. roles에는 모델·effort·Fast·실행 모드만, limits에는 공통 한도만 허용한다. 예전 roles의 model/args나 별도 routing은 거부하므로 중복 설정이 조용히 살아남지 않는다. 적용 순서는 공통 역할 → 로컬 단계 설정 → 프로필 effort → 명시적 저장소 예외 → 사유 있는 업무별 cli/model/effort 예외다. 업무별 예외 `task.overrides[단계] = {cli, model, effort, reason}`에서 `cli`(codex|claude)를 바꾸면 그 CLI의 모델을 함께 지정해야 하고, 실행 옵션은 새 CLI 기본(claude: permission_mode auto, codex: 공통 역할 sandbox 또는 danger-full-access)으로 채우며 Fast는 끈다. 표준 스킬 경로(`.agents`↔`.claude`)와 호출 접두사(`$`↔`/`)도 새 CLI에 맞춘다. 모델·CLI 제공자 대조는 그대로다(예: 공급자 필터로 막힌 업무 QA만 Claude로). `x_flow` 없이 부르는 정책 조회도 같은 순서로 답한다. run의 `x_execution_policy`에 정책 지문·release·예외·실제 요청 Fast를 남긴다. 이 기록은 요청값이며 실제 모델 사용 증거는 각 CLI의 evidence로 구분한다.
+
+### 로컬 단계 설정(코드 수정·PR·재설치 없이 바꾸기)
+
+단계별 CLI·모델·effort·Fast는 release 밖 로컬 파일 `<store>/stage-settings.json`(이 PC는 `~/.config/herdr-harness/stage-settings.json`)로 바꿀 수 있다. 설치 release는 `<store>/releases/<지문>`에 있으므로 SW·VDP·VP·HH 모두 같은 파일을 읽는다. 이 기능이 들어간 release를 한 번 설치한 뒤부터는 설정 변경에 PR·병합·재설치가 필요 없다. 파일이 없거나 비어 있거나 `{}`이면 위 표의 release 정책과 같다. 조회만으로는 파일을 만들지 않는다. 시험은 `HERDR_STAGE_SETTINGS`로 임시 파일을 지정하며, store 밖 release(checkout·`dist`)는 이 변수가 없으면 로컬 설정을 읽지 않는다.
+
+```json
+{ "implement": { "cli": "codex", "model": "gpt-6.2-sol" }, "qa": { "fast": false } }
+```
+
+최상위 키는 단계(`research`·`architect`·`implement`·`qa`), 값은 바꿀 필드만 담는다. `cli`(codex|claude), `model`(모델 ID), `effort`(low|medium|high|xhigh|max), `fast`(true|false)만 허용한다. 게시자(publisher)는 `policy/workflow.json`의 `delivery.publisher`를 그대로 쓴다. 명령은 공통 launcher와 HH launcher 모두 같다.
+
+```sh
+node <release>/bin/harness.mjs --binding <binding> stage-settings show
+node <release>/bin/harness.mjs --binding <binding> stage-settings set implement --cli codex --model gpt-6.2-sol
+node <release>/bin/harness.mjs --binding <binding> stage-settings set qa --fast off   # 다시 켜기: --fast on
+node <release>/bin/harness.mjs --binding <binding> stage-settings set architect --effort xhigh
+node <release>/bin/harness.mjs --binding <binding> stage-settings reset implement     # 한 단계만 release 기본으로
+node <release>/bin/harness.mjs --binding <binding> stage-settings reset               # 전체 비우기(깨진 파일 복구 포함)
+node .agents/harness/launch.mjs stage-settings show                                    # HH checkout
+```
+
+- `show`는 파일 위치·지문·내용과 단계별 기본값(release + 로컬, 프로필·저장소·업무 예외 전)을 JSON으로 보여 준다. 파일이 잘못되면 `valid:false`와 원인을 내고 2로 끝난다.
+- `set`은 명시한 필드만 병합하고, `set`·`reset`은 저장 위치와 변경 전후(`before`·`after`, 적용값 `applied.before`·`applied.after`)를 출력한다. 잠금 파일로 읽기부터 교체까지 직렬화하고, 검증한 내용을 같은 폴더의 임시 파일에 쓴 뒤 rename으로 바꾼다. 검증·쓰기에 실패하면 직전 파일이 그대로 남는다. 잠금에는 소유 pid와 고유값을 적어 자신이 쓴 잠금만 해제한다. 소유 프로세스가 없거나 60초 넘은 잠금은 회수 보호 파일(`stage-settings.json.lock.reclaim`)을 잡은 작성자 하나만, 처음 본 잠금이 그대로일 때 지운다. 회수 보호 파일이 60초 넘게 남아 있으면 자동으로 지우지 않고 원인을 알리며 실패한다.
+- 검증: CLI를 바꾸면 `--model`로 그 CLI의 모델을 함께 지정해야 한다. 모델 제공자와 CLI 대조, effort 허용값, 알 수 없는 단계·키 거부는 업무별 CLI 전환 규칙과 같다. 손으로 고친 파일도 같은 검사를 거치며, 깨진 JSON·잘못된 단계 설정이 하나라도 있으면 모든 새 위임과 단계 정책 조회(`policy --stage`)를 파일 위치와 원인을 담아 거부한다. 조용히 release 기본으로 돌아가지 않는다. 이미 시작한 회차의 수집·중지처럼 공통 역할·한도·프로필만 읽는 명령은 설정 오류 중에도 실행되며, 공통 설정 조회(`config`)는 `stage_settings.error`로 원인을 함께 돌려준다.
+- 적용 순서는 release 공통 역할 → 로컬 단계 설정 → 프로필 effort → 저장소 `execution_overrides` → 업무별 `task.overrides`다. 프로필 effort(예: high-risk 구현 xhigh)는 로컬 effort를 덮고, 저장소·업무 effort가 다시 우선한다. 어느 계층에서 CLI가 바뀌든 업무별 전환과 같이 claude는 `permission_mode auto`, codex는 공통 sandbox 또는 `danger-full-access`로 실행 옵션을 다시 채우고, 표준 스킬 경로(`.agents`↔`.claude`)와 호출 접두사(`$`↔`/`)를 새 CLI에 맞춘다. 전환한 단계의 Fast 기본은 끔이며 같은 계층의 `fast`가 있으면 그 값을 쓴다. Fast는 codex `service_tier="fast"|"default"`, claude `--settings`의 `fastMode:true|false`로 명시한다. 업무별 예외는 지금처럼 Fast를 바꾸지 않는다.
+- 다음 위임부터 적용하며 진행 중 실행은 바꾸지 않는다. 위임마다 파일을 한 번 읽어 그 스냅샷으로 실행 인자와 기록을 함께 만든다. run의 `x_execution_policy`에는 `stage_settings: {path, sha256, input}`(파일 없음은 `sha256:null`)과 모든 계층을 적용한 `applied: {cli, model, effort, fast}`를 남긴다. 정책 조회(`policy --stage <단계>`)도 같은 값을 답한다.
 
 ## 공용 자원과 단계 공통 규칙
 

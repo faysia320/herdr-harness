@@ -16,7 +16,26 @@ try {
   if (!Array.isArray(b.command) || !b.command.length || !b.cwd) throw new Error('adapter 실행 설정이 없다.');
   if (b.timeout !== undefined && !(Number.isInteger(b.timeout) && b.timeout > 0 && b.timeout <= 2147483647)) throw new Error('연결 설정의 timeout은 1~2147483647 범위의 정수(ms)여야 한다.');
   if (args[0] === 'preparation-status') console.log(JSON.stringify(preparationStatus(), null, 2));
-  else {
+  else if (args[0] === 'stage-settings') {
+    // release 밖 로컬 단계 설정. 모든 저장소가 같은 store의 파일을 읽고, 다음 위임부터 적용한다.
+    const api = require(join(b.release, 'core/execution-policy.cjs'));
+    if (!api.stageSettings) throw new Error('고정 release가 로컬 단계 설정을 지원하지 않는다. 새 release를 설치한 뒤 재시도한다.');
+    const [, action, ...rest] = args;
+    const stage = rest[0] && !rest[0].startsWith('--') ? rest.shift() : undefined;
+    const patch = {};
+    const flags = { '--cli': 'cli', '--model': 'model', '--effort': 'effort', '--fast': 'fast' };
+    if (action !== 'set' && rest.length) throw new Error(`stage-settings ${action}은 추가 인자를 받지 않는다: ${rest.join(' ')}`);
+    for (let i = 0; i < rest.length; i += 2) {
+      const key = flags[rest[i]], value = rest[i + 1];
+      if (!key || value === undefined || Object.hasOwn(patch, key)) throw new Error(`알 수 없거나 중복·값 없는 옵션: ${rest[i]} (허용: --cli --model --effort --fast on|off)`);
+      if (key === 'fast' && !['on', 'off'].includes(value)) throw new Error('--fast는 on 또는 off다.');
+      patch[key] = key === 'fast' ? value === 'on' : value;
+    }
+    if (action === 'show' && stage) throw new Error('stage-settings show는 단계 인자를 받지 않는다.');
+    const result = api.stageSettings(action, stage, patch);
+    console.log(JSON.stringify(action === 'show' ? result : { ...result, note: '다음 위임부터 적용한다. 진행 중 실행은 바뀌지 않는다.' }, null, 2));
+    if (result.valid === false) process.exitCode = 2;
+  } else {
     const publisher = args[0] === 'publisher-command';
     if (publisher && (args.length !== 2 || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(args[1])))
       throw new Error('사용법: publisher-command <업무 ID>');

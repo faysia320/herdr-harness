@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { build } from '../scripts/build.mjs';
 import { run, runTree } from '../core/process.js';
 import { install } from '../scripts/install.mjs';
+import { createRequire } from 'node:module';
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (ok, ms = 5000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if (ok()) return true; return ok(); };
 
@@ -82,4 +83,60 @@ test('설치 계획의 연결 timeout을 binding에 쓰고 런처가 그 한도�
   const pid = Number(readFileSync(f.pidFile, 'utf8'));
   assert.ok(await until(() => !alive(pid)), `손자 프로세스 ${pid}가 남았다`);
   assert.equal(run(process.execPath, [join(done.release, 'bin/harness.mjs'), '--binding', file, 'quick']).stdout, '{"ok":true}');
+});
+
+test('stage-settings: 공통 launcher로 show → set → reset을 실행하고 설치 release는 store의 같은 파일을 읽는다', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'herdr-stage-launcher-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 위임 횟수를 세는 가짜 프로젝트 CLI. stage-settings는 프로젝트 CLI로 넘기지 않는다.
+  const script = join(dir, 'adapter.mjs'), count = join(dir, 'count.txt');
+  writeFileSync(script, `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(count)}, 'x'); console.log('{}');`);
+  const plan = { store: join(dir, 'store'), modPath: join(dir, 'mods', 'harness'),
+    bindings: [{ project: 'fixture', file: join(dir, 'state', 'harness-binding.json'), cwd: dir, command: [process.execPath, script] }] };
+  const done = install(plan, { check: () => {} });
+  const env = { ...process.env }; delete env.HERDR_STAGE_SETTINGS;
+  const cli = (...args) => run(process.execPath, [join(done.release, 'bin/harness.mjs'), '--binding', plan.bindings[0].file, 'stage-settings', ...args], { env });
+  const file = join(plan.store, 'stage-settings.json');
+  const shown = cli('show');
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.deepEqual([JSON.parse(shown.stdout).path, JSON.parse(shown.stdout).exists], [file, false]);
+  assert.equal(existsSync(file), false);
+  const set = cli('set', 'implement', '--cli', 'codex', '--model', 'gpt-6.2-sol');
+  assert.equal(set.code, 0, set.stderr);
+  const out = JSON.parse(set.stdout);
+  assert.deepEqual([out.path, out.before, out.after, out.applied.before.cli, out.applied.after.cli], [file, {}, { cli: 'codex', model: 'gpt-6.2-sol' }, 'claude', 'codex']);
+  assert.match(out.note, /다음 위임부터/);
+  for (const fast of ['off', 'on']) {
+    const r = cli('set', 'qa', '--fast', fast);
+    assert.equal(r.code, 0, r.stderr); assert.equal(JSON.parse(r.stdout).applied.after.fast, fast === 'on');
+  }
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { implement: { cli: 'codex', model: 'gpt-6.2-sol' }, qa: { fast: true } });
+  // 설치 release의 정책 조회도 store의 같은 파일을 읽는다.
+  const { resolve: resolveRole } = createRequire(import.meta.url)(join(done.release, 'core/execution-policy.cjs'));
+  const saved = process.env.HERDR_STAGE_SETTINGS; delete process.env.HERDR_STAGE_SETTINGS;
+  try {
+    const role = resolveRole({ roles: Object.fromEntries(['research', 'architect', 'implement', 'qa'].map((s) => [s, {}])) }, {}, 'implement');
+    assert.deepEqual([role.cli, role.model, role.policy.stage_settings.path], ['codex', 'gpt-6.2-sol', file]);
+  } finally { if (saved !== undefined) process.env.HERDR_STAGE_SETTINGS = saved; }
+  // 잘못된 인자·검증 실패는 2로 끝나고 파일을 바꾸지 않는다.
+  const before = readFileSync(file);
+  for (const args of [['set', 'implement', '--cli', 'claude'], ['set', 'qa', '--fast', 'maybe'], ['set', 'typo', '--effort', 'low'], ['set', 'qa', '--speed', 'x'],
+    ['set', 'qa', '--effort', 'huge'], ['set', 'qa', '--model', 'claude-opus-5-5'], ['unknown'], ['reset', 'qa', 'extra']]) {
+    const r = cli(...args);
+    assert.equal(r.code, 2, args.join(' ')); assert.notEqual(r.stderr, '');
+  }
+  assert.deepEqual(readFileSync(file), before);
+  const resetOne = JSON.parse(cli('reset', 'implement').stdout);
+  assert.deepEqual([resetOne.before, resetOne.after, resetOne.applied.after.cli], [{ cli: 'codex', model: 'gpt-6.2-sol' }, {}, 'claude']);
+  writeFileSync(file, '{"qa":{"speed":1}}');
+  const broken = cli('show');
+  assert.equal(broken.code, 2); assert.match(JSON.parse(broken.stdout).error, /speed/);
+  const resetAll = cli('reset');
+  assert.equal(resetAll.code, 0, resetAll.stderr);
+  assert.deepEqual(JSON.parse(resetAll.stdout).after, {});
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {});
+  assert.equal(existsSync(count), false);
+  // 사용자 파일은 release manifest에 들어가지 않는다.
+  assert.equal(Object.keys(JSON.parse(readFileSync(join(done.release, 'manifest.json'), 'utf8')).files).some((f) => f.includes('stage-settings.json')), false);
+  assert.ok(existsSync(join(done.release, 'core/stage-settings.cjs')));
 });
