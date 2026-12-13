@@ -64,7 +64,7 @@ test('x_flow 없는 조회 입력도 v2 정책으로 해석하고 업무 예외�
 
 test('v2는 재작업으로 모델 노력을 올리지 않고 고위험 별칭을 같은 정책으로 해석한다', () => {
   for (const stage of ['research', 'qa']) {
-    const expected = stage === 'research' ? 'gpt-6.2-astra' : 'gpt-6.2-sol';
+    const expected = stage === 'research' ? 'gpt-6.3-astra' : 'gpt-6.2-sol';
     const role = resolve(local(), { x_flow: { version: 2 } }, stage);
     assert.equal(role.model, expected);
     assert.deepEqual(role.argv.slice(0, 4), ['codex', '--no-daemon', '-m', expected]);
@@ -87,7 +87,7 @@ test('v2는 workflow 기본 → 저장소 예외 → 업무 예외 순서로 mod
   assert.deepEqual(pick('implement', { profile: 'high-risk' }), ['codex', 'gpt-6.2-sol', 'medium']);
   assert.deepEqual(resolve(c, task, 'implement').argv.slice(0, 6), ['codex', '--no-daemon', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="medium"']);
   assert.deepEqual(pick('qa'), ['codex', 'gpt-6.2-sol', 'low']);
-  assert.deepEqual(pick('research'), ['codex', 'gpt-6.2-astra', 'high']);
+  assert.deepEqual(pick('research'), ['codex', 'gpt-6.3-astra', 'high']);
   assert.deepEqual(pick('implement', { overrides: { implement: { effort: 'high', reason: '업무 예외' } } }), ['codex', 'gpt-6.2-sol', 'high']);
   assert.throws(() => pick('implement', { overrides: { implement: { model: 'claude-opus-5-5', reason: '업무 예외' } } }), /제공자/);
 });
@@ -143,7 +143,7 @@ test('binding으로 고정한 정책은 Node·Python용 JSON 진입점에서 동
 test('사용자 지정 모델 배치와 조사·QA high는 모든 프로필에서 유지된다', () => {
   for (const profile of Object.keys(configure(local()).routing)) {
     for (const [stage, cli, model, effort] of [
-      ['research', 'codex', 'gpt-6.2-astra', 'high'],
+      ['research', 'codex', 'gpt-6.3-astra', 'high'],
       ['architect', 'claude', 'claude-fable-5-2', 'high'],
       ['qa', 'codex', 'gpt-6.2-sol', 'high'],
     ]) {
@@ -232,7 +232,7 @@ test('로컬 단계 설정으로 CLI를 두 방향 전환하면 실행 옵션·�
   writeFileSync(file, JSON.stringify({ qa: { cli: 'claude', model: 'claude-opus-5-5' }, architect: { model: 'claude-opus-5-5', effort: 'max' } }));
   assert.equal(claudeSettings(resolve(local(), {}, 'qa')).fastMode, false);
   assert.deepEqual(pickRole(resolve(local(), {}, 'architect')), ['claude', 'claude-opus-5-5', 'max', false, undefined, 'auto']);
-  assert.deepEqual(pickRole(resolve(local(), {}, 'research')), ['codex', 'gpt-6.2-astra', 'high', false, 'danger-full-access', undefined]);
+  assert.deepEqual(pickRole(resolve(local(), {}, 'research')), ['codex', 'gpt-6.3-astra', 'high', false, 'danger-full-access', undefined]);
 });
 
 test('로컬 Fast on/off는 codex service_tier와 claude fastMode로 명시한다', (t) => {

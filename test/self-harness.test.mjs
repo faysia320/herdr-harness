@@ -167,7 +167,7 @@ test('HH fixture: launcher, Lead ownership, stage collection, frozen QA, commit 
   await assert.rejects(main(add, { cwd: repo, terminal: 't-lead', herdr }), /동일|같은 업무/);
   assert.equal(viaLauncher('publisher-command', task.id).status, 2);
   const research = (await run('next --go')).run;
-  assert.equal(research.model, 'gpt-6.2-astra');
+  assert.equal(research.model, 'gpt-6.3-astra');
   await assert.rejects(run('dispatch ' + task.id), /위임 가능한/);
   await assert.rejects(run('collect ' + task.id), /아직 실행 중/);
   writeJson(join(research.dir, 'research.json'), { run: research.token, summary: 'fixture AC1 and suite', planned_files: ['tracked.txt'] });

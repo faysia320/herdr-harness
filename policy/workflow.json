@@ -8,7 +8,7 @@
     "refactor": "보존할 동작·경계 확정 → 작은 변경 → 동작 동등성·소비처 검증"
   },
   "roles": {
-    "research": { "model": "gpt-6.2-astra", "effort": "high", "minutes": 30 },
+    "research": { "model": "gpt-6.3-astra", "effort": "high", "minutes": 30 },
     "architect": { "model": "claude-fable-5-2", "effort": "high", "minutes": 30 },
     "implement": { "model": "claude-opus-5-5", "effort": "high", "minutes": 60 },
     "qa": { "model": "gpt-6.2-sol", "effort": "high", "minutes": 45 }
