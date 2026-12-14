@@ -27,6 +27,9 @@ test('최근·의존·진행 중·호출자 보존 업무를 빼고 오래 끝�
   assert.deepEqual(plan(ledger(), { now: NOW, keep_recent: 1 }), ['T-6', 'T-4', 'T-3', 'T-1']);
   assert.deepEqual(plan(ledger(), { now: NOW, keep_recent: 1, keep: ['T-4'] }), ['T-6', 'T-3', 'T-1']);
   assert.deepEqual(plan(ledger(), { now: NOW }), ['T-1']);
+  // 끝난 지 1시간(policy min_age_hours)이 지나야 대상이다. 하루 안에 많이 끝나도 대장이 1 MiB에 닿기 전에 보관한다.
+  const fresh = { ...ledger(), tasks: { A: task('A', 'DONE', 0.5 / 24), B: task('B', 'DONE', 2 / 24) } };
+  assert.deepEqual(plan(fresh, { now: NOW, keep_recent: 0 }), ['B']);
 });
 
 test('보관하면 화면용 요약만 남기고 원본을 지문과 함께 복원할 수 있다', (t) => {
