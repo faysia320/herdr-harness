@@ -181,7 +181,7 @@ rollback은 직전 소스·binding을 복원한다. 설치 이후 수동 변경�
 | 종류 | 기록 주체 | 필드 |
 |---|---|---|
 | `preparation` | 공통 런처 | `project`, `command`(CLI 하위 명령), `acquired`, `wait_ms`(순서 대기), `run_ms`(슬롯 점유), `exit` |
-| `heavy` | `bin/heavy.mjs` | `cwd`, `label`, `slot`(0부터), `wait_ms`, `run_ms`, `exit` |
+| `heavy` | `bin/heavy.mjs` | `cwd`, `label`, `slot`(0부터, 캐시 hit은 생략), `wait_ms`, `run_ms`, `exit`, `cache`(hit·miss·refresh·off), `key_ms`(내용 지문 계산) |
 | `deps-install` | 저장소 어댑터 | `project`, `task`(선택), `worktree`, `trigger`(first-use·stamp-mismatch·forced), `install_ms`, `import_method`(hardlink·clone·copy·unknown), `store_dir`(선택), `result`(ok·failed·timeout), `error_code`(선택) |
 | `first-check` | 저장소 어댑터 | `project`, `task`(선택), `worktree`, `label`, `run_ms`, `result` |
 
@@ -249,6 +249,8 @@ node .agents/harness/launch.mjs stage-settings show                             
 
 - **병렬도 상한**: `resources.env`(`CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `VITEST_MAX_THREADS`, `VITEST_MAX_FORKS`)를 에이전트가 실행하는 명령의 환경으로 준다. Codex는 `shell_environment_policy.set`, Claude는 `--settings`의 `env`로 전달한다. 명령에 명시한 옵션(예: `--maxWorkers=50%`)은 이 환경보다 우선한다.
 - **무거운 작업 슬롯**: 모든 저장소가 함께 쓰는 동시 `resources.heavy_slots`개 슬롯이다. 지시를 받은 에이전트는 전체 시험·빌드를 `node <release>/bin/heavy.mjs -- <명령>`으로 실행한다. 슬롯이 차 있으면 빌 때까지 기다린 뒤 시작한다. 점유 정보는 `%LOCALAPPDATA%/HerdrHarness/heavy-slots/slot-N.json`에 있다. 점유 프로세스가 사라진 슬롯은 다음 대기자가 회수한다. `node <release>/bin/heavy.mjs status`로 현재 점유를 본다.
+- **heavy 통과 캐시**: 같은 작업 폴더·내용·명령이 24시간 안에 통과(exit 0)했으면 슬롯을 잡지 않고 생략하고 0으로 끝난다. 2026-11-18~12-14 실측(heavy 3,039회, 실행 326시간·대기 85시간)에서 슬롯 시간의 37%(120시간)가 같은 worktree에서 같은 명령을 통과 뒤 다시 돌린 실행이었다. 내용 지문은 실제 index를 임시 index로 복사해 `add -A` 한 tree이며(SW·VDP worktree 약 1초), 새 객체는 임시 객체 저장소에만 쓴다. 과정 문서(`docs/tasks`·`docs/projects`)와 무시된 파일(`.env`, `node_modules`, 빌드 산출물 등)은 지문에 들지 않는다. 실행 중 내용이 바뀐 통과와 실패는 저장하지 않는다. 캐시는 `%LOCALAPPDATA%/HerdrHarness/heavy-cache`(시험 격리 `HERDR_HEAVY_CACHE_DIR`)에 있다. `HERDR_HEAVY_CACHE=refresh`는 항상 실행하고 통과를 저장하며, `0`은 조회·저장을 모두 끈다. QA 실행 영수증 발급기는 실제 출력이 근거이므로 refresh로 실행한다. 그래서 QA가 영수증 뒤에 같은 내용으로 돌리는 전체 시험은 생략된다.
+- **슬롯 수 근거**: 같은 실측에서 다른 heavy 실행과 겹친 5분 이상 실행은 단독 실행보다 중앙값이 20~70% 길었다(SW `pnpm verify` 12.4→19.9분, VDP `bun` 9.6→16.4분). 8코어 PC에서 슬롯 2개로 이미 CPU가 포화되므로 슬롯을 늘려도 처리량은 거의 늘지 않는다. 그래서 슬롯 수 대신 중복 실행을 줄인다.
 - **Rust 컴파일 캐시**: 이 PC는 `cargo install sccache --locked`로 설치한 sccache 0.19.0(`C:/Users/이진영/.cargo/bin/sccache.exe`)을 저장소가 함께 쓴다. 캐시 위치와 크기 상한은 사용자 환경 변수 `SCCACHE_DIR=E:\sccache`, `SCCACHE_CACHE_SIZE=20G`로 정한다. 저장소 검사 실행기가 `RUSTC_WRAPPER=sccache`와 `CARGO_INCREMENTAL=0`을 넣고, sccache가 없으면 경고만 남기고 진행한다. worktree별 전용 target은 그대로 두고 컴파일 결과만 공유한다. `sccache --show-stats`로 적중률과 캐시 크기를 본다. 실행기 변경은 각 저장소 업무(예: SW-0161)에서 한다.
 - **단계 규칙**: `instructions.all`은 모든 단계에, `instructions.<단계>`는 해당 단계에만 Codex `developer_instructions`, Claude `--append-system-prompt`로 전달한다. QA 규칙은 세 가지다.
   - 후보와 무관한 실패는 단독 재실행으로 «불안정» 또는 «기존·환경 실패»로 분류하고 FAIL 사유로 쓰지 않는다.

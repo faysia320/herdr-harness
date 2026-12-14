@@ -67,7 +67,7 @@ test('release 없는 발급: 사본 CLI가 OR 정책에서 이 PC host만 실행
   const slots = join(r.dir, 'slots');
   const run = (script, args) => spawnSync(process.execPath, [join(r.cwd, 'tools/hh/bin', script), ...args],
     { cwd: r.cwd, encoding: 'utf8', windowsHide: true, timeout: 120000,
-      env: { ...env(), HERDR_HEAVY_DIR: join(slots, 'heavy'), HERDR_METRICS_DIR: join(slots, 'metrics'), GITHUB_EVENT_PATH: '' } });
+      env: { ...env(), HERDR_HEAVY_DIR: join(slots, 'heavy'), HERDR_METRICS_DIR: join(slots, 'metrics'), HERDR_HEAVY_CACHE_DIR: join(slots, 'heavy-cache'), GITHUB_EVENT_PATH: '' } });
   const issued = run('qa-receipt.mjs', ['--base', r.base, '--run', 'local']);
   assert.equal(issued.status, 0, issued.stderr);
   const out = join(r.cwd, 'target/receipts/local');

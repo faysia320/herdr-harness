@@ -206,7 +206,7 @@ test('bin/qa-receipt.mjs는 하네스 밖 checkout에서 origin/main 기준으�
   r.git('commit', '-qam', 'outside change');
   const slots = mkdtempSync(join(tmpdir(), 'hh-qa-slots-'));
   t.after(() => rmSync(slots, { recursive: true, force: true }));
-  const env = { ...process.env, HERDR_HEAVY_DIR: join(slots, 'heavy'), HERDR_METRICS_DIR: join(slots, 'metrics') };
+  const env = { ...process.env, HERDR_HEAVY_DIR: join(slots, 'heavy'), HERDR_METRICS_DIR: join(slots, 'metrics'), HERDR_HEAVY_CACHE_DIR: join(slots, 'heavy-cache') };
   const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/qa-receipt.mjs', import.meta.url)), '--worktree', r.cwd, ...args],
     { encoding: 'utf8', windowsHide: true, env, timeout: 60000 });
   const passed = cli('--run', 'outside-1');

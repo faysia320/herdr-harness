@@ -157,8 +157,9 @@ async function issue({ worktree, base, run, round, heavy, release, policy, hostO
   // 후보는 B 대비 실제 변경에 과정 산출물 게시 정책을 적용한 tree다. CI가 게시 커밋에서 다시 세는 행과 같다.
   const tree = publishTree(worktree, commit, gitEnv);
   const binding = contract.candidateBinding(git, commit, commit, tree);
+  // 영수증은 실제 실행 출력(TAP·로그 지문)이 근거이므로 heavy 통과 캐시를 조회하지 않는다. 통과는 저장해 뒤이은 같은 내용의 재실행을 줄인다.
   const ctx = { worktree, policy, run, heavy, exec, timeout, hostOs, out, tree, gitEnv,
-    env: Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'NODE_TEST_CONTEXT')) };
+    env: { ...Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'NODE_TEST_CONTEXT')), HERDR_HEAVY_CACHE: 'refresh' } };
   const environments = {}, results = [], outputs = [], phases = [], reasons = [];
   let status = 'PASS', pairs = [];
   try { pairs = contract.requiredPairs(policy, binding.paths, pickPlatforms(policy, binding.paths, hostOs)); } catch (error) {
