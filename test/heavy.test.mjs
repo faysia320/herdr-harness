@@ -41,7 +41,7 @@ test('점유 프로세스가 사라진 슬롯은 회수하고 남의 점유는 �
 });
 
 test('CLI는 슬롯이 빌 때까지 기다렸다가 명령을 실행하고 종료 코드를 그대로 돌려준 뒤 슬롯을 비운다', async (t) => {
-  const dir = temp(t), metrics = temp(t), env = { ...process.env, HERDR_HEAVY_DIR: dir, HERDR_METRICS_DIR: metrics };
+  const dir = temp(t), metrics = temp(t), env = { ...process.env, HERDR_HEAVY_DIR: dir, HERDR_METRICS_DIR: metrics, HERDR_HEAVY_CACHE_DIR: join(dir, 'cache') };
   const held = [tryAcquire(dir, 2, info()), tryAcquire(dir, 2, info())];
   const child = spawn(process.execPath, [heavy, '--', 'node -e "process.exit(3)"'], { env, windowsHide: true });
   let stderr = ''; child.stderr.on('data', (d) => { stderr += d; });
@@ -80,4 +80,46 @@ test('CLI는 슬롯이 빌 때까지 기다렸다가 명령을 실행하고 종�
   for (const word of ['ReviewOutput', 'reports', 'Middle', 'First', 'build-summary', 'MODE']) assert.equal(after.includes(word), false, word);
   assert.equal(run(process.execPath, [heavy], { env }).code, 2);
   assert.deepEqual(JSON.parse(run(process.execPath, [heavy, 'status'], { env }).stdout).slots, [{ index: 0, free: true }, { index: 1, free: true }]);
+});
+
+test('통과 캐시: 같은 작업 폴더·내용·명령의 통과는 생략하고, 내용 변경·실패·끔·refresh는 다시 실행한다', async (t) => {
+  const root = temp(t), repo = join(root, 'repo'), out = join(root, 'count.txt');
+  const metrics = join(root, 'metrics');
+  const env = { ...process.env, HERDR_HEAVY_DIR: join(root, 'slots'), HERDR_METRICS_DIR: metrics, HERDR_HEAVY_CACHE_DIR: join(root, 'cache') };
+  delete env.HERDR_HEAVY_CACHE;
+  mkdirSync(repo);
+  const git = (...a) => assert.equal(run('git', a, { cwd: repo }).code, 0, a.join(' '));
+  git('init', '-q'); writeFileSync(join(repo, 'a.txt'), '1'); writeFileSync(join(repo, '.gitignore'), 'ignored/\n');
+  git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
+  // 실행할 때마다 저장소 밖 파일에 한 줄을 더해 실제 실행 횟수를 센다.
+  const cmd = `node -e "require('fs').appendFileSync(process.argv[1],'x')" "${out.replaceAll('\\', '/')}"`;
+  const go = (extra = {}, command = cmd) => run(process.execPath, [heavy, '--', command], { cwd: repo, env: { ...env, ...extra } });
+  const count = () => (existsSync(out) ? readFileSync(out, 'utf8').length : 0);
+  assert.equal(go().code, 0); assert.equal(count(), 1);
+  const second = go();
+  assert.equal(second.code, 0); assert.equal(count(), 1, '같은 내용·명령의 통과는 생략한다');
+  assert.match(second.stderr, /재실행을 생략한다/);
+  // 과정 문서와 무시된 파일은 지문에 들지 않는다.
+  mkdirSync(join(repo, 'docs', 'tasks'), { recursive: true }); writeFileSync(join(repo, 'docs', 'tasks', 'r.md'), 'report');
+  mkdirSync(join(repo, 'ignored')); writeFileSync(join(repo, 'ignored', 'x'), '1');
+  go(); assert.equal(count(), 1);
+  // 추적 파일 수정·새 파일은 다시 실행한다.
+  writeFileSync(join(repo, 'a.txt'), '2'); go(); assert.equal(count(), 2);
+  writeFileSync(join(repo, 'b.txt'), 'new'); go(); assert.equal(count(), 3);
+  go(); assert.equal(count(), 3);
+  // 끔·refresh는 실행한다. refresh의 통과는 저장한다.
+  go({ HERDR_HEAVY_CACHE: '0' }); assert.equal(count(), 4);
+  go({ HERDR_HEAVY_CACHE: 'refresh' }); assert.equal(count(), 5);
+  go(); assert.equal(count(), 5);
+  // 다른 명령은 별도이며, 실패는 저장하지 않는다.
+  const fail = `${cmd} && node -e "process.exit(4)"`;
+  assert.equal(go({}, fail).code, 4); assert.equal(go({}, fail).code, 4); assert.equal(count(), 7);
+  const lines = readFileSync(join(metrics, 'heavy.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(lines.map((l) => l.cache), ['miss', 'hit', 'hit', 'miss', 'miss', 'hit', 'off', 'refresh', 'hit', 'miss', 'miss']);
+  assert.ok(lines.every((l) => l.cache === 'off' || Number.isInteger(l.key_ms)));
+  assert.equal(lines[1].slot, undefined);
+  // Git 작업 폴더 밖에서는 캐시를 쓰지 않는다.
+  const plain = join(root, 'plain'); mkdirSync(plain);
+  run(process.execPath, [heavy, '--', cmd], { cwd: plain, env }); run(process.execPath, [heavy, '--', cmd], { cwd: plain, env });
+  assert.equal(count(), 9);
 });

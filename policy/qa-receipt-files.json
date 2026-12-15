@@ -14,6 +14,7 @@
     "core/dev14.cjs",
     "core/artifact-policy.cjs",
     "core/heavy-slots.mjs",
+    "core/heavy-cache.mjs",
     "core/metrics.mjs",
     "policy/artifacts.json",
     "policy/execution.json"

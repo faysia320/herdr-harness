@@ -56,7 +56,9 @@ export function commandLabel(command) {
 // import 방식은 관측한 경우에만 적고, 모르면 unknown으로 둔다.
 export const KINDS = {
   preparation: { project: text, command: label, acquired: (v) => typeof v === 'boolean', wait_ms: ms, run_ms: ms, exit: code },
-  heavy: { cwd: text, label, slot: ms, wait_ms: ms, run_ms: ms, exit: code },
+  // cache: 통과 캐시 결과(hit는 슬롯·실행 없이 끝남, slot 생략), key_ms: 내용 지문 계산 시간. 예전 기록에는 없다.
+  heavy: { cwd: text, label, slot: optional(ms), wait_ms: ms, run_ms: ms, exit: code,
+    cache: optional(oneOf('hit', 'miss', 'refresh', 'off')), key_ms: optional(ms) },
   'deps-install': { project: text, task: optional(text), worktree: text, trigger: oneOf('first-use', 'stamp-mismatch', 'forced'),
     install_ms: ms, import_method: oneOf('hardlink', 'clone', 'copy', 'unknown'), store_dir: optional(text), result: oneOf('ok', 'failed', 'timeout'),
     error_code: (value, row) => value === undefined || (row.result !== 'ok' && typeof value === 'string' && /^E[A-Z0-9_]{1,40}$/.test(value)) },
