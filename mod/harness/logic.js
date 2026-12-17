@@ -15,6 +15,8 @@ export const workflowPhase = (task) => task.x_flow?.version === 2 ? task.x_flow.
 export function workflowLabel(task) {
   const phase = workflowPhase(task);
   if (!phase) return null;
+  if (task.state === "DONE" && phase === "closed" && task.x_flow.closure?.kind === "local-only"
+      && task.x_flow.verification?.verdict === "PASS") return "로컬 QA 통과";
   if (task.state === "DONE") return phase === "merged" ? "병합 완료" : "종결 상태 확인 필요";
   switch (phase) {
     case "work":

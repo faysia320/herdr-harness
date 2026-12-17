@@ -6,6 +6,13 @@ const space = { id: 's1', name: 'repo', active: true, machine: null, tabs: [{ id
 const agent = (address, extra = {}) => ({ address, state: 'live', status: 'working', program: { agent: true, name: 'Codex' }, ...extra });
 const get = (extra = {}) => briefingContext({ spaces: [space], panes: [{ tab: 'tab', terminal: 't1', cwd: 'D:/repo', branch: 'main' }], ...extra });
 
+test('셸 시작 위치가 달라도 같은 공간의 등록된 Lead가 살아 있으면 해당 하네스를 연다', () => {
+  const projects = [{ name: 'shell', root: 'D:/repo' }, { name: 'ket', root: 'E:/Aleatorik/customUI/projects/ket', lead: 't1' }];
+  assert.equal(get({ projects, terminals: [agent('t1')] }).project.name, 'ket');
+  assert.equal(get({ projects, terminals: [agent('t1', {state:'finished'})] }).project.name, 'shell');
+  assert.equal(get({ projects, terminals: [agent('t2')] }).project.name, 'shell');
+});
+
 test('현재 공간의 터미널·하위 에이전트만 보이며 같은 cwd의 다른 공간은 섞지 않는다', () => {
   const result = get({ terminals: [agent('t1'), agent('t2', { parent: 't1' }), agent('t3', { parent: 't2', status: 'blocked' }),
     agent('other', { cwd: 'D:/repo', labels: { 'herdr.space': 's2' } }), agent('moved', { parent: 't1', labels: { 'herdr.space': 's2' } }),
