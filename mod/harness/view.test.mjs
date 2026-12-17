@@ -108,6 +108,13 @@ const install = (s) => {
   s.files.set(ledgerPath, JSON.stringify({ version: 1, project: 'fixture', tasks: { a: task }, lead: { terminal: 't7' } }));
 };
 
+test('v2 로컬 종결은 독립 QA 통과 증거가 있을 때만 로컬 완료로 표시한다', () => {
+  const t = { state: 'DONE', x_flow: { version: 2, phase: 'closed', closure: { kind: 'local-only' } } };
+  assert.equal(logic.workflowLabel(t), '종결 상태 확인 필요');
+  t.x_flow.verification = { verdict: 'PASS' };
+  assert.equal(logic.workflowLabel(t), '로컬 QA 통과');
+});
+
 test('v2 목록과 펼친 카드가 게시·CI·병합을 구분하고 완료 이력에 같은 이름을 쓴다', async () => {
   for (const [phase, state, label] of [
     ['publish', 'QA', '게시 대기'], ['ci', 'QA', 'CI 대기'], ['delivery-blocked', 'BLOCKED', '병합 차단'],
