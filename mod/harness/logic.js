@@ -68,7 +68,7 @@ export function ledgerCapacityNote(raw) {
   }
   const ratio = bytes / (1 << 20);
   if (ratio < 0.75) return null;
-  return `대장 용량 ${Math.ceil(bytes / 1024)} KiB / 1 MiB (${Math.floor(ratio * 100)}%) · ${ratio >= 0.9 ? "읽기 한도 임박" : "용량 주의"} · 프로젝트에서 과거 실행 이력의 분리 보관을 준비하세요.`;
+  return `대장 용량 ${Math.ceil(bytes / 1024)} KiB / 1 MiB (${Math.floor(ratio * 100)}%) · ${ratio >= 0.9 ? "읽기 한도 임박" : "용량 주의"} · 만료 처리 결과와 남은 업무를 확인하세요.`;
 }
 
 export const span = (ms) => {

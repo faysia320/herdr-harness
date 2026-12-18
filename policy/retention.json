@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "task_hours": { "DONE": 24, "FAILED": 72 },
+  "event_hours": 72,
+  "backup_hours": 24,
+  "compact_bytes": 786432
+}
