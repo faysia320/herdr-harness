@@ -117,7 +117,8 @@
 한 줄에 JSON 하나를 append만 한다.
 
 ```json
-{"at":"…Z","project":"<id>","task":"<ID>|null","event":"state","from":"QA","to":"DONE","why":"병합 증명·main 포함 확인"}
+{"at":"…Z","project":"<id>","task":"<ID>|null","event":"state","from":"IMPLEMENTING","to":"QA","why":"implement 후보 수집"}
+{"at":"…Z","project":"<id>","task":"<ID>","event":"x_flow","from":"QA","to":"DONE","phase":"closed","closure":"local-only"}
 ```
 
 | `event` | 추가 필드 |
@@ -128,9 +129,13 @@
 | `collect` | `stage`, `round`, `outcome` |
 | `worktree` | `branch`, `worktree`, `base_sha` |
 | `set` | `field`, `value` |
+| `x_flow` | `phase`. 종결 전이는 `from`, `to`(`DONE`), `closure`(종류), 병합 종결은 `pr`, `merge`도 |
 | `lead` | `terminal`, `previous` |
 
-`state` 사건은 대장 저장이 성공한 뒤에 쓴다.
+`state`·`x_flow` 사건은 대장 저장이 성공한 뒤에 쓴다.
+
+- v2 종결(`x_flow.phase: closed`)로 DONE이 되는 전이는 `state`가 아니라 `x_flow` 사건으로 남는다(`core/workflow.cjs` 로컬 종결, `core/merged-closure.cjs` 사용자 승인 병합 종결). `why`와 종결 근거 전체는 사건이 아니라 업무 `history`의 같은 전이에 있다.
+- 전이 이력을 읽는 쪽은 `state` 사건만 세지 말고 `from`·`to`가 있는 `x_flow` 사건도 전이로 보거나, 업무 `history`를 기준으로 삼는다(Harness 패널은 사건과 `history`를 합쳐 같은 전이를 한 번만 표시한다).
 
 ## 8. 단계 산출물
 
