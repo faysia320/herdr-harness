@@ -98,11 +98,9 @@ function fixture(t, mainPath='docs/readme.md', opts={}) {
 
 test('독립 main 이동 두 번, 새 head CI·리뷰·권한을 확인하고 한 번만 squash한다',t=>{
   const f=fixture(t);
-  // GitHub이 PR base SHA를 늦게 갱신하면 apply가 같은 base로 다시 지정해 갱신을 요청하고 기다린다. 조회만 하는 호출은 요청하지 않는다.
+  // GitHub이 PR base SHA를 갱신하지 않아도 기다리거나 base를 다시 지정하지 않고 확인한 원격 main으로 판정한다.
   f.state.staleBase='0'.repeat(40);
-  assert.match(f.query({apply:false}).reasons[0],/PR base 갱신 대기/); assert.equal(f.state.baseRefreshes,undefined);
-  assert.match(f.query().reasons[0],/PR base 갱신 대기/); assert.deepEqual([f.state.baseRefreshes,f.state.staleBase,f.state.pushes],[1,null,0]);
-  assert.match(f.query({apply:false}).reasons[0],/동기화 가능/);
+  assert.match(f.query({apply:false}).reasons[0],/동기화 가능/); assert.equal(f.state.baseRefreshes,undefined);
   assert.equal(f.query({dev14:{candidate:f.input.dev14.candidate}}).phase,'blocked');
   assert.equal(f.query({proofOnly:true,apply:false}).phase,'not-merged');
   assert.equal(f.state.pushes,0);
@@ -173,6 +171,11 @@ test('strict-off 규칙은 동기화 없이 확인한 head를 한 번 squash하�
   assert.equal(proof.head,f.head); assert.equal(proof.base,f.git('rev-parse',proof.merge+'^'));
   assert.deepEqual([f.state.pushes,f.state.merges],[0,1]);
   assert.equal(f.query({proofOnly:true,apply:false}).phase,'merged');
+  // VP #2018: strict-off는 head push가 없어 GitHub의 PR base SHA가 옛 main에 머문다. 그래도 확인한 원격 main으로 한 번 병합한다.
+  const stale=fixture(t); stale.state.strict=false; stale.state.passed=true; stale.state.staleBase='0'.repeat(40);
+  const staleProof=stale.query();
+  assert.equal(staleProof.phase,'merged'); assert.ok(staleProof.exactCandidate && staleProof.exactTree);
+  assert.deepEqual([stale.state.pushes,stale.state.merges,stale.state.baseRefreshes],[0,1,undefined]);
   // strict-off에서도 겹침은 재QA다.
   const overlap=fixture(t,'payload with spaces.bin'); overlap.state.strict=false; overlap.state.passed=true;
   assert.equal(overlap.query().phase,'revalidate'); assert.equal(overlap.state.merges,0);

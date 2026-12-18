@@ -161,11 +161,9 @@ function deliver(input, exec = execute) {
   if (dev14) {
     if (pr.state!=='OPEN' || pr.isDraft || !['ci','merged'].includes(flow.phase)) return {phase:'blocked',reasons:['열린 게시 후보가 아니다.']};
     if (apply && dev14.mergeAuthorized!==true) return {phase:'blocked',reasons:['업무별 동기화·병합 권한 확인 필요']};
-    if (main!==pr.baseRefOid) {
-      // GitHub은 base 브랜치가 움직여도 열린 PR의 base SHA를 한참 갱신하지 않을 수 있다(HH-027 #36). 같은 base로 다시 지정해 갱신을 요청하고 다음 확인을 기다린다.
-      if (apply) exec(cwd,'gh',['api','-X','PATCH',`repos/${repo}/pulls/${number}`,'-f',`base=${pr.baseRefName}`],true);
-      return {phase:'ci',ready:false,reasons:['원격 main과 PR base 갱신 대기']};
-    }
+    // GitHub은 base 브랜치가 움직여도 열린 PR의 base SHA를 갱신하지 않을 수 있고, 같은 base 재지정으로도 다시 계산되지 않는다.
+    // strict-off에서는 head push가 없어 영영 갱신되지 않으므로 기다리지 않는다. 기준 base는 방금 ls-remote로 읽은 main이며,
+    // 병합 직전 main 재조회, --match-head-commit, 사후 squash 부모·tree·후보 대조가 실제 병합 대상을 증명한다.
     const history=syncHistory(git,publication,pr.headRefOid,main);
     if (history.reasons.length) return {phase:'revalidate',reasons:history.reasons};
     if (!history.heads.has(git('rev-parse','HEAD'))) throw new Error('로컬 HEAD는 검증된 게시·동기화 계보에 없다.');
@@ -178,7 +176,7 @@ function deliver(input, exec = execute) {
       const pending={phase:'ci',ready:false,pr:pr.number,head:pr.headRefOid,base:main};
       if (!apply) return {...pending,reasons:['DEV-14 동기화 가능']};
       const fresh=view();
-      if (!samePR(fresh) || fresh.state!=='OPEN' || fresh.isDraft || fresh.headRefOid!==pr.headRefOid || fresh.baseRefOid!==main ||
+      if (!samePR(fresh) || fresh.state!=='OPEN' || fresh.isDraft || fresh.headRefOid!==pr.headRefOid ||
           git('ls-remote',urls[0],`refs/heads/${branch}`).split(/\s/)[0]!==pr.headRefOid ||
           git('ls-remote',urls[0],'refs/heads/main').split(/\s/)[0]!==main) return {...pending,reasons:['동기화 직전 ref 이동 · 다시 조회']};
       // Both parents are pinned. A later main tip cannot silently enter this commit.
@@ -197,6 +195,8 @@ function deliver(input, exec = execute) {
   if (tree!==effectiveFlow.delivery.tree) throw new Error('예상 병합 tree 불일치');
   const assess = (p, checks) => {
     if (!dev14) return mergeGate(effectiveFlow,p,checks);
+    // PR의 base SHA 대신 확인한 원격 main을 기준으로 판정한다(위 설명).
+    p={...p,baseRefOid:main};
     if (policy.reviewRequired && p.reviewDecision!=='APPROVED') return {ready:false,blocked:true,reasons:['필수 리뷰 미충족']};
     // Missing checks on a newly pushed head are pending. Keep any failures
     // and review/conflict blockers in the shared gate.
@@ -216,7 +216,7 @@ function deliver(input, exec = execute) {
   if (!gate.ready || !apply) return { phase:gate.blocked?'blocked':'ci', ...gate, pr:pr.number, head:pr.headRefOid, base:main };
   const fresh=view();
   if (fresh.state==='MERGED') return verifyMerged(fresh) ?? {phase:'ci',ready:false,reasons:['서버 병합 증명 대기']};
-  if (!samePR(fresh) || fresh.headRefOid!==pr.headRefOid || fresh.baseRefOid!==main || git('ls-remote',urls[0],'refs/heads/main').split(/\s/)[0]!==main) return { phase:dev14?'ci':'revalidate',ready:false,reasons:['병합 직전 head/base 이동'] };
+  if (!samePR(fresh) || fresh.headRefOid!==pr.headRefOid || (!dev14 && fresh.baseRefOid!==main) || git('ls-remote',urls[0],'refs/heads/main').split(/\s/)[0]!==main) return { phase:dev14?'ci':'revalidate',ready:false,reasons:['병합 직전 head/base 이동'] };
   const freshGap=bodyGap(fresh);
   if (freshGap) return freshGap;
   const finalGate=assess(fresh,getChecks());
