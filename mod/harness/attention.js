@@ -250,7 +250,8 @@ export function digest(records) {
 export function leadTerminal(p, live, task) {
   const address = task?.x_lead ?? p.lead;
   const term = address && live.get(address);
-  if (!term || address.includes("/")) return null;
+  // 다른 머신의 터미널은 그 머신으로 등록한 프로젝트의 Lead일 때만 인정한다.
+  if (!term || (address.includes("/") && !(p.machine && address.startsWith(`${p.machine}/`) && !address.slice(p.machine.length + 1).includes("/")))) return null;
   const owner = term.labels?.["harness.project"];
   return owner && owner !== p.projectId ? null : term;
 }

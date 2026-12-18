@@ -1,3 +1,6 @@
 {
-  "projects": [{ "name": "example-project", "root": "C:/example/project" }]
+  "projects": [
+    { "name": "example-project", "root": "C:/example/project" },
+    { "name": "remote-project", "root": "C:/repositories/remote-project", "machine": "remote-pc" }
+  ]
 }

@@ -18,10 +18,12 @@ export function briefingContext({ spaces = [], panes = [], terminals = [], machi
   const cwd = first?.cwd ?? null;
   const machine = space.machine || null;
   // 시작한 셸의 cwd와 현재 Lead의 작업 루트가 다를 수 있다. 같은 공간의 살아 있는 Lead만 우선한다.
-  const lead = !machine && projects.find(p => p.lead && !p.stale
+  // 원격 공간은 같은 머신으로 등록한 프로젝트(projects.json의 machine)만, 로컬 공간은 machine 없는 프로젝트만 본다.
+  const mine = projects.filter((p) => (p.machine || null) === machine);
+  const lead = mine.find(p => p.lead && !p.stale
     && ownPanes.some(pane => pane.terminal === p.lead)
-    && terminals.some(t => t.address === p.lead && t.state === 'live' && !machineOf(t) && isAgent(t)));
-  const project = machine ? null : lead || [...projects].sort((a, b) => b.root.length - a.root.length).find((p) => cwd
+    && terminals.some(t => t.address === p.lead && t.state === 'live' && machineOf(t) === machine && isAgent(t)));
+  const project = lead || [...mine].sort((a, b) => b.root.length - a.root.length).find((p) => cwd
     ? localPath(cwd) === localPath(p.root) || localPath(cwd).startsWith(`${localPath(p.root)}/`)
     : p.name === space.name) || null;
   const connection = machines.find((m) => (m.name || null) === machine)?.layout;
