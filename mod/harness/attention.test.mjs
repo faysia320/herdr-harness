@@ -276,3 +276,14 @@ test('사용자 결정 종결 DONE은 결정함에서 빠지고 QA 통과와 다
   assert.deepEqual(records.map((r) => [r.task.id, r.kind, r.title]), [['b', 'qa', '로컬 QA 통과'], ['a', 'closed', '사용자 결정 종결']]);
   assert.deepEqual(digest(records), [{ kind: 'qa', label: 'QA 통과', count: 1 }, { kind: 'closed', label: '결정 종결', count: 1 }]);
 });
+
+test('다른 머신의 Lead는 그 머신으로 등록한 프로젝트에서만 인정한다', () => {
+  const lead = { address: 'ket-laptop/t8', state: 'live', labels: { 'harness.project': 'ket' } };
+  const live = new Map([['ket-laptop/t8', lead], ['vm/t8', { ...lead, address: 'vm/t8' }], ['ket-laptop/x/t8', { ...lead, address: 'ket-laptop/x/t8' }]]);
+  const remote = { ...project([]), projectId: 'ket', machine: 'ket-laptop', lead: 'ket-laptop/t8' };
+  assert.equal(leadTerminal(remote, live), lead);
+  assert.equal(leadTerminal({ ...remote, lead: 'vm/t8' }, live), null);
+  assert.equal(leadTerminal({ ...remote, lead: 'ket-laptop/x/t8' }, live), null);
+  assert.equal(leadTerminal({ ...remote, machine: undefined }, live), null);
+  assert.equal(leadTerminal({ ...remote, projectId: 'other' }, live), null);
+});

@@ -49,6 +49,12 @@ const elapsed = (ms) => ms ? span(Date.now() - ms) : "";
 // #rrggbb에 투명도를 붙인다. 다른 형식은 그대로 쓴다.
 const tint = (c, a) => /^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${pad(Math.round(a * 255).toString(16))}` : c;
 const norm = (p) => (p ?? "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+// projects.json의 machine은 저장소가 있는 원격 머신(hc machine 이름)이다. 같은 경로라도 머신이 다르면 다른 프로젝트다.
+const where = (p) => norm(p.machine ? `${p.machine}|${p.root}` : p.root);
+// 원격 대장의 터미널 주소는 그 머신 안의 주소(t8)다. hc 목록(ket-laptop/t8)과 맞추려고 머신 접두를 붙인다.
+const qualify = (machine, address) => machine && typeof address === "string" && address && !address.includes("/") ? `${machine}/${address}` : address;
+const onMachine = (machine, t) => !machine ? t : { ...t, ...(t.x_lead ? { x_lead: qualify(machine, t.x_lead) } : {}),
+  runs: (t.runs ?? []).map((r) => r?.address ? { ...r, address: qualify(machine, r.address) } : r) };
 
 // 계약 §4·§5 업무를 화면용으로 줄인다.
 function normalize(t) {
@@ -68,13 +74,15 @@ function normalize(t) {
 
 async function load(project) {
   let empty = { ...project, dir: null, projectId: null, tasks: [], events: [], lead: null, stale: true };
+  // 원격 프로젝트는 설정·대장·binding이 가리키는 release까지 모두 그 머신에서 읽는다.
+  const on = project.machine ?? null, read = (path) => readTextFile(path, { on });
   try {
-    const config = parse(await readTextFile(`${project.root}/.agents/harness/config.json`));
+    const config = parse(await read(`${project.root}/.agents/harness/config.json`));
     if (!config?.project?.id || !config.project.state_dir) throw new Error("하네스 설정을 읽지 못했습니다");
     const id = config.project.id, dir = `${project.root}/${config.project.state_dir}`;
     empty = { ...empty, dir, projectId: id };
     const observedAt = Date.now();
-    const ledgerText = await readTextFile(`${dir}/ledger.json`);
+    const ledgerText = await read(`${dir}/ledger.json`);
     const ledger = parse(ledgerText);
     if (!ledger) throw new Error("작업 대장을 읽지 못했습니다");
     if (ledger.version !== CONTRACT) throw new Error(`지원하지 않는 계약 v${ledger.version ?? 0}`);
@@ -82,29 +90,29 @@ async function load(project) {
     if (!ledger.tasks || typeof ledger.tasks !== "object" || Array.isArray(ledger.tasks)) throw new Error("작업 대장 형식이 올바르지 않습니다");
     const rawTasks = Object.values(ledger.tasks);
     if (rawTasks.some((t) => !t?.id || !t.state || !Array.isArray(t.runs) || !Array.isArray(t.history))) throw new Error("업무 기록 형식이 올바르지 않습니다");
-    const text = await readTextFile(`${dir}/events.jsonl`).catch(() => null);
+    const text = await read(`${dir}/events.jsonl`).catch(() => null);
     const eventLines = (text ?? "").split("\n").filter((s) => s.trim());
     const partial = text === null || eventLines.some((s) => !parse(s));
     let maxParallel = config.limits?.max_parallel ?? config.limits?.max_parallel_tasks;
     let execution, workflow;
-    const bindingText = await readTextFile(`${dir}/harness-binding.json`);
+    const bindingText = await read(`${dir}/harness-binding.json`);
     if (bindingText) {
       const binding = parse(bindingText);
       if (!binding || binding.project !== id) throw new Error("실행 정책 연결을 읽지 못했습니다");
       if (binding.adapterConfig) {
-        const adapter = parse(await readTextFile(binding.adapterConfig));
-        const policy = parse(await readTextFile(`${binding.release.replaceAll('\\', '/')}/policy/execution.json`));
+        const adapter = parse(await read(binding.adapterConfig));
+        const policy = parse(await read(`${binding.release.replaceAll('\\', '/')}/policy/execution.json`));
         execution = policy;
         if (adapter?.project?.id !== id || policy?.version !== 1) throw new Error("공통 실행 정책을 읽지 못했습니다");
         maxParallel = adapter.execution_overrides?.limits?.max_parallel ?? policy.limits?.max_parallel;
         if (!Number.isInteger(maxParallel) || maxParallel < 1) throw new Error("공통 실행 한도가 올바르지 않습니다");
       }
       if (typeof binding.release === "string" && rawTasks.some(workflowPhase)) {
-        workflow = parse(await readTextFile(`${binding.release.replaceAll('\\', '/')}/policy/workflow.json`).catch(() => null));
+        workflow = parse(await read(`${binding.release.replaceAll('\\', '/')}/policy/workflow.json`).catch(() => null));
       }
     }
     const tasks = rawTasks.map((t) => {
-      const task = { ...normalize(t), waits: waitReasons(t, ledger, maxParallel, config.git?.overlap_exempt_paths), project: project.name };
+      const task = { ...normalize(onMachine(project.machine, t)), waits: waitReasons(t, ledger, maxParallel, config.git?.overlap_exempt_paths), project: project.name };
       if (workflowPhase(t)) {
         task.steps = v2Stages(t, execution);
         task.models = task.steps.flatMap((stage) => {
@@ -116,8 +124,8 @@ async function load(project) {
     });
     const events = lines(text).filter((e) => e.event === "state" && e.project === id)
       .map((e) => ({ at: time(e.at), task: e.task, from: e.from, to: e.to, why: e.why ?? "", x_closure: e.x_closure ?? null, project: project.name }));
-    const inbox = decisionInbox(await readTextFile(`${dir}/decisions.json`).catch(() => undefined), id);
-    const loaded = { ...project, projectId: id, dir, tasks, events, lead: ledger.lead?.terminal ?? null, note: null, stale: false, observedAt,
+    const inbox = decisionInbox(await read(`${dir}/decisions.json`).catch(() => undefined), id);
+    const loaded = { ...project, projectId: id, dir, tasks, events, lead: qualify(project.machine, ledger.lead?.terminal) ?? null, note: null, stale: false, observedAt,
       capacityNote: ledgerCapacityNote(ledgerText),
       requests: inbox.requests, decisionStatus: inbox.status, decisionNote: inbox.note,
       historyNote: partial ? "사건 이력 일부를 읽지 못해 업무별 이력으로 보완했습니다." : null };
@@ -137,7 +145,12 @@ export default class Harness extends View {
     this.answerInput.on("submit", (_e, cx) => this.submitTyped(cx));
     this.refresh(cx);
     // 시각과 열린 자원 카드는 15초마다, 대장 감시 누락은 60초 전체 조회로 갱신한다.
-    cx.timer.every(15000, (cx) => { this.refreshResources(cx); cx.notify(); });
+    // 원격 프로젝트는 폴더 감시가 없으므로 15초마다 그 프로젝트만 다시 읽는다.
+    cx.timer.every(15000, (cx) => {
+      this.refreshResources(cx); cx.notify();
+      const remote = (this.projects ?? []).filter((p) => p.machine).map(where);
+      if (remote.length) this.scheduleRefresh(cx, remote);
+    });
     cx.timer.every(60000, (cx) => this.refresh(cx));
   }
 
@@ -145,7 +158,7 @@ export default class Harness extends View {
   scheduleRefresh(cx, roots = null) {
     this.pendingRoots ??= new Set();
     if (roots === null) this.pendingFull = true;
-    else for (const root of roots) this.pendingRoots.add(norm(root));
+    else for (const key of roots) this.pendingRoots.add(norm(key));
     if (this.refreshTimer) return;
     this.refreshTimer = true;
     cx.timer.after(200, (cx) => {
@@ -169,7 +182,7 @@ export default class Harness extends View {
           await watchFolder(dir);
           if (norm(dir) === norm(`${appHome()}/mods/harness`)) this.scheduleRefresh(cx);
           else {
-            const roots = this.projects.filter((p) => norm(p.dir) === norm(dir) || norm(`${p.root}/.agents/harness`) === norm(dir)).map((p) => p.root);
+            const roots = this.projects.filter((p) => !p.machine && (norm(p.dir) === norm(dir) || norm(`${p.root}/.agents/harness`) === norm(dir))).map((p) => p.root);
             if (!roots.length) break;
             this.scheduleRefresh(cx, roots);
           }
@@ -197,13 +210,14 @@ export default class Harness extends View {
         const list = targets === null ? parse(await readTextFile(`${appHome()}/mods/harness/projects.json`).catch(() => null)) : null;
         if (targets === null && !Array.isArray(list?.projects)) throw new Error("mods/harness/projects.json을 읽지 못했습니다");
         if (targets === null && list.projects.some((p) => typeof p?.root !== "string" || !p.root || typeof p.name !== "string" || !p.name)) throw new Error("프로젝트 이름과 저장소 경로가 올바르지 않습니다");
+        if (targets === null && list.projects.some((p) => p.machine != null && (typeof p.machine !== "string" || !p.machine || p.machine.includes("/")))) throw new Error("프로젝트 machine은 hc machine 이름이어야 합니다");
         const loaded = await Promise.all((targets === null ? list.projects : this.projects).map((p) =>
-          targets !== null && !targets.has(norm(p.root)) ? p : load({ name: p.name, root: p.root })));
+          targets !== null && !targets.has(where(p)) ? p : load({ name: p.name, root: p.root, machine: p.machine ?? null })));
         if (!current()) return;
         const projects = loaded.map((p) => {
-          if (targets !== null && !targets.has(norm(p.root))) return p;
+          if (targets !== null && !targets.has(where(p))) return p;
           // 설정 자체를 못 읽으면 동일 폴더의 마지막 자료를 stale로 보존한다. 확인된 다른 ID는 섞지 않는다.
-          const previous = this.projects.find((old) => norm(old.root) === norm(p.root) && (p.projectId === null || old.projectId === p.projectId));
+          const previous = this.projects.find((old) => where(old) === where(p) && (p.projectId === null || old.projectId === p.projectId));
           if (p.stale && previous) return { ...previous, stale: true, note: `${p.note} · 마지막 정상 자료 표시` };
           if (p.decisionStatus !== "ready" && previous?.requests?.length) return { ...p, requests: previous.requests, decisionNote: `${p.decisionNote} · 마지막 정상 질문 유지` };
           return p;
@@ -213,6 +227,7 @@ export default class Harness extends View {
         if (targets === null) this.error = null;
         this.watch(`${appHome()}/mods/harness`, cx);
         for (const p of projects) {
+          if (p.machine) continue; // 원격 폴더는 감시할 수 없어 15초 조회로 갱신한다.
           this.watch(`${p.root}/.agents/harness`, cx);
           if (p.dir) this.watch(p.dir, cx);
         }

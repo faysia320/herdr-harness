@@ -839,3 +839,33 @@ test('지시 전달 실패는 재입력할 원문을 보존한다', async () => 
   s.clicks.get('instruction-fixture-a-edit')({}, cx); assert.equal(input, '원문을 보존해');
   assert.equal(p.tasks[0].state, 'BLOCKED');
 });
+
+test('원격 프로젝트는 그 머신에서 대장을 읽고 Lead·실행 주소에 머신 접두를 붙인다', async () => {
+  const ons = [];
+  const s = setup({ readTextFile: async (p, options) => { ons.push([p, options?.on ?? null]); return s.files.get(`${options?.on ?? ''}|${p}`) ?? null; } });
+  const root = 'C:/repositories/ket', put = (p, v) => s.files.set(`ket-laptop|${root}/${p}`, JSON.stringify(v));
+  put('.agents/harness/config.json', { project: { id: 'ket', state_dir: 'state' } });
+  put('state/ledger.json', { version: 1, project: 'ket', lead: { terminal: 't8' }, tasks: { 'KET-0001': { id: 'KET-0001', title: '원격', state: 'IMPLEMENTING',
+    current: { stage: 'implement', run: 0 }, x_lead: 't8', history: [], runs: [{ stage: 'implement', round: 1, address: 't9', status: 'running', started: new Date().toISOString() }] } } });
+  const p = await s.load({ name: 'ket', root, machine: 'ket-laptop' });
+  assert.equal(p.stale, false, p.note);
+  assert.ok(ons.length && ons.every(([, on]) => on === 'ket-laptop'));
+  assert.equal(p.lead, 'ket-laptop/t8');
+  const t = p.tasks[0];
+  assert.equal(t.x_lead, 'ket-laptop/t8'); assert.equal(t.run.address, 'ket-laptop/t9'); assert.equal(t.runs[0].address, 'ket-laptop/t9');
+  // 같은 경로라도 로컬 등록은 이 머신에서 읽고 주소를 바꾸지 않는다.
+  ons.length = 0; s.files.set(`|${root}/.agents/harness/config.json`, JSON.stringify({ project: { id: 'ket', state_dir: 'state' } }));
+  const local = await s.load({ name: 'ket', root });
+  assert.ok(ons.every(([, on]) => on === null)); assert.equal(local.stale, true);
+});
+
+test('projects.json의 machine은 hc machine 이름만 받는다', async () => {
+  for (const [machine, ok] of [['ket-laptop', true], [undefined, true], [null, true], ['', false], ['a/b', false], [3, false]]) {
+    const s = setup(); install(s);
+    s.files.set('fixture-home/mods/harness/projects.json', JSON.stringify({ projects: [{ ...project, ...(machine === undefined ? {} : { machine }) }] }));
+    const v = new s.Harness(); v.projects = []; const jobs = [], cx = { ...s.cx, spawn(fn) { jobs.push(fn(cx)); } };
+    v.refresh(cx); await Promise.all(jobs);
+    assert.equal(v.error === null || v.error === undefined, ok, `${machine}: ${v.error}`);
+    if (ok) assert.equal(v.projects[0].machine ?? null, machine ?? null);
+  }
+});

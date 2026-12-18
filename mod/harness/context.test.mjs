@@ -58,3 +58,18 @@ test('일반 상태·보고는 원문이며 완료 상태를 QA 성공으로 해
   assert.equal(taskActivity(task, live, 'repo'), null);
   assert.equal(taskActivity({ run: { live: false, address: 't1' } }, live, 'repo'), null);
 });
+
+test('원격 공간은 같은 머신으로 등록한 프로젝트의 대장을 열고 로컬 프로젝트와 섞지 않는다', () => {
+  const remote = { ...space, id: 'ket-laptop/s1', name: 'Aleatorik', machine: 'ket-laptop' };
+  const panes = [{ tab: 'tab', terminal: 'ket-laptop/t8', cwd: 'C:\\repositories\\Aleatorik\\customUI\\projects\\ket' }];
+  const local = { name: 'ket', root: 'C:/repositories/Aleatorik/customUI/projects/ket' };
+  const laptop = { name: 'ket', root: 'C:/repositories/Aleatorik/customUI/projects/ket', machine: 'ket-laptop', lead: 'ket-laptop/t8' };
+  const base = { spaces: [remote], panes, machines: [{ name: 'ket-laptop', layout: 'ready' }], terminals: [agent('ket-laptop/t8')] };
+  // 같은 경로의 로컬 등록만 있으면 원격 공간에 붙이지 않는다.
+  assert.equal(get({ ...base, projects: [local] }).project, null);
+  const r = get({ ...base, projects: [local, laptop] });
+  assert.equal(r.kind, 'harness'); assert.equal(r.project, laptop);
+  // Lead가 없어도 원격 cwd로 연결하고, 로컬 공간은 원격 등록을 쓰지 않는다.
+  assert.equal(get({ ...base, terminals: [], projects: [{ ...laptop, lead: null }] }).project.machine, 'ket-laptop');
+  assert.equal(get({ projects: [{ ...laptop, root: 'D:/repo' }] }).project, null);
+});
