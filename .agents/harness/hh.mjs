@@ -38,6 +38,8 @@ async function update(ctx, terminal, handler, { recover = false } = {}) {
     // 처리기가 새 대장 객체를 저장할 수 있으므로(archive-tasks) 저장된 대장을 다시 읽어 그 위에 회수 결과를 남긴다.
     const saved = await readLedger(ctx);
     for (const task of Object.values(saved.tasks)) if (task.state === 'FAILED') reclaimTerminals(ctx, saved, task);
+    try { adapter.retention(ctx.file, { project, stateDir: ctx.stateDir }); }
+    catch (e) { console.error('대장 만료 처리 실패. 일반 변경은 저장됨', e.message); }
     return result;
   });
 }

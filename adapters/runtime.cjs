@@ -16,12 +16,12 @@ function verify(release, expected) {
   }
   return manifest;
 }
-function binding(file) {
+function connection(file) {
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (value.version !== 1 || !path.isAbsolute(value.release) || typeof value.project !== 'string') throw new Error('연결 설정이 올바르지 않다.');
-  verify(value.release, value.manifestHash);
-  return value;
+  return { value, manifest: verify(value.release, value.manifestHash) };
 }
+function binding(file) { return connection(file).value; }
 function bridge(file, input) {
   const b = binding(file);
   if (b.project !== input.project || path.resolve(path.dirname(file)) !== path.resolve(input.stateDir)) throw new Error('결정함 연결의 프로젝트·상태 경계가 다르다.');
@@ -134,9 +134,25 @@ function workflow(file, input) {
   }
   throw new Error('지원하지 않는 workflow 동작');
 }
-module.exports = { hash, verify, binding, bridge, executionPolicy, artifactPolicy, ledgerArchive, worktreeCleanup, workflow };
+// 같은 잠금의 Node CLI 또는 Python 부모 프로세스만 저장 직후 만료 처리를 실행한다.
+// 이전 고정 release에는 이 모듈이 없으므로 기존 보관 경로를 유지한다.
+function retention(file, input) {
+  const { value: b, manifest } = connection(file);
+  const dir = path.dirname(path.resolve(file));
+  if (b.project !== input.project || dir !== path.resolve(input.stateDir)) throw new Error('정리 대상 프로젝트·경로 불일치');
+  const name = 'core/ledger-retention.cjs';
+  if (!Object.hasOwn(manifest.files, name)) return null;
+  if (!Object.hasOwn(manifest.files, 'policy/retention.json')) throw new Error('정리 정책 누락');
+  const api = require(path.join(b.release, name));
+  // 저장에 사용한 시각을 넘겨도 실제 시간보다 앞당겨 지우지 않는다.
+  const now = input.at === undefined ? Date.now() : Math.min(Date.now(), Date.parse(input.at));
+  const result = api.sweep(dir, b.project, { apply: true, now, owner: require.main === module ? process.ppid : process.pid });
+  if (result.errors.length) console.error('보관 파일 정리 재시도 필요', result.errors);
+  return result;
+}
+module.exports = { hash, verify, retention, binding, bridge, executionPolicy, artifactPolicy, ledgerArchive, worktreeCleanup, workflow };
 if (require.main === module) {
-  const handler = { policy: executionPolicy, artifacts: artifactPolicy, ledger: ledgerArchive, cleanup: worktreeCleanup, closure: decisionClosure, workflow }[process.argv[3]] ?? bridge;
+  const handler = { retention, policy: executionPolicy, artifacts: artifactPolicy, ledger: ledgerArchive, cleanup: worktreeCleanup, closure: decisionClosure, workflow }[process.argv[3]] ?? bridge;
   try { process.stdout.write(`${JSON.stringify(handler(process.argv[2], JSON.parse(fs.readFileSync(0, 'utf8'))))}\n`); }
   catch (e) { process.stderr.write(`${e.message}\n`); process.exitCode = 2; }
 }

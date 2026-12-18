@@ -68,7 +68,8 @@ export function lock(ctx, action) {
 }
 
 export function save(ctx, ledger, event) {
-  const bytes = JSON.stringify(ledger, null, 2) + '\n';
+  let bytes = JSON.stringify(ledger, null, 2) + '\n';
+  if (Buffer.byteLength(bytes) >= (1 << 20) * 0.75) bytes = JSON.stringify(ledger) + '\n';
   check(Buffer.byteLength(bytes, 'utf8') <= 1 << 20, 'Herdr의 대장 읽기 한도에 도달했다. 완료 업무를 먼저 보관한다.');
   atomic(join(ctx.stateDir, 'ledger.json'), bytes);
   if (event) appendEvent(ctx, event);
