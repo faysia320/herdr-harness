@@ -33,8 +33,13 @@ function plan(ledger, decisions, now = Date.now()) {
     if (r.task) keep.add(r.task.toUpperCase());
     else for (const id of Object.keys(ledger.tasks)) keep.add(id);
   }
+  // 아직 진행할 업무(DONE 아님)가 의존하는 상위 업무만 남긴다. DONE 업무의 의존은 다시 확인하지 않으므로 그 상위는 보존하지 않는다
+  // (끝난 업무 사슬이 오래된 업무를 붙잡아 대장이 커지는 것을 막는다). FAILED는 다시 열 수 있어 상위를 남긴다.
   // Set의 순회 중 새로 추가되는 상위 업무도 방문한다. 순환 참조는 한 번만 방문한다.
-  for (const id of keep) for (const parent of ledger.tasks[id]?.depends ?? []) keep.add(parent.toUpperCase());
+  for (const id of keep) {
+    if (ledger.tasks[id]?.state === 'DONE') continue;
+    for (const parent of ledger.tasks[id]?.depends ?? []) keep.add(parent.toUpperCase());
+  }
   return { keep, ids: Object.keys(ledger.tasks).filter(id => !keep.has(id)) };
 }
 
