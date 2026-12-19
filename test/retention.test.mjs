@@ -32,11 +32,18 @@ test('24h/72h 경계, 진행 중, 시간 누락, 의존성 순환과 미해결 �
     task('T-7','BLOCKED',90,['T-5']), task('T-8','DONE',99), { ...task('T-9','FAILED',99), updated: null },
     { ...task('T-10','DONE',99), runs: [{ status: 'running' }] }, { ...task('T-11','DONE',99), current: {} });
   const inbox = { ...decisions, requests: { q: { task: 't-8', status: 'open' } } };
-  assert.deepEqual(retention.plan(data, inbox, now).ids, ['T-1','T-2']);
+  assert.deepEqual(retention.plan(data, inbox, now).ids, ['T-1','T-2','T-6']);
   inbox.requests.q.task = null;
   assert.deepEqual(retention.plan(data, inbox, now).ids, []);
   inbox.requests.q.status = 'resolved';
-  assert.deepEqual(retention.plan(data, inbox, now).ids, ['T-1','T-2','T-8']);
+  assert.deepEqual(retention.plan(data, inbox, now).ids, ['T-1','T-2','T-6','T-8']);
+});
+
+test('끝난 업무의 상위는 보존하지 않고, 진행 중·FAILED 업무의 상위 사슬은 남긴다', () => {
+  const data = ledger(task('T-1','DONE',90), task('T-2','DONE',90,['T-1']), task('T-3','DONE',1,['T-2']),
+    task('T-4','DONE',90), task('T-5','DONE',90,['T-4']), task('T-6','QUEUED',90,['T-5']),
+    task('T-7','DONE',90), task('T-8','FAILED',1,['T-7']));
+  assert.deepEqual(retention.plan(data, decisions, now).ids, ['T-1','T-2','T-4']);
 });
 
 test('미리보기 후 만료한 대장 항목·상세·백업·이벤트만 삭제하고 seq 보존, 재실행 안전', t => {
