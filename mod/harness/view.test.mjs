@@ -108,6 +108,24 @@ const install = (s) => {
   s.files.set(ledgerPath, JSON.stringify({ version: 1, project: 'fixture', tasks: { a: task }, lead: { terminal: 't7' } }));
 };
 
+test('외부 실행 회차는 터미널 없이 실행 주체와 회차를 보인다', async () => {
+  assert.equal(logic.runnerLabel({ x_runner: 'subagent', x_label: 'sw-implementer' }), '서브에이전트 sw-implementer');
+  assert.equal(logic.runnerLabel({ x_runner: 'lead' }), 'Lead 직접');
+  assert.equal(logic.runnerLabel({ address: 't1' }), null);
+  const s = setup(); install(s);
+  const run = { stage: 'implement', round: 1, x_runner: 'subagent', x_label: 'sw-implementer', x_by: 't7', name: null, address: null,
+    started: new Date(Date.now() - 120000).toISOString(), ended: null, status: 'running', outcome: null };
+  const record = { ...task, state: 'IMPLEMENTING', awaiting: null, blocked_reason: null, pending: null, current: { stage: 'implement', run: 0 }, runs: [run],
+    branch: 'codex/sw-uib-x', worktree: 'E:/r/.claude/worktrees/w1', x_flow: { version: 2, phase: 'work' }, history: [{ from: 'QUEUED', to: 'IMPLEMENTING', at: run.started }] };
+  s.files.set(ledgerPath, JSON.stringify({ version: 1, project: 'fixture', tasks: { a: record }, lead: { terminal: 't7' } }));
+  const p = await s.load(project), v = new s.Harness();
+  Object.assign(v, { projects: [p], expanded: new Set(), open: 'fixture/a' });
+  v.render();
+  assert.ok(s.texts.includes('· 서브에이전트 sw-implementer'), s.texts.filter((x) => String(x).startsWith('·')).join('|'));
+  assert.ok(s.texts.some((x) => typeof x === 'string' && x.startsWith('구현 1회차 · 서브에이전트 sw-implementer')));
+  assert.ok(!s.texts.includes('터미널 ↗'));
+});
+
 test('v2 로컬 종결은 독립 QA 통과 증거가 있을 때만 로컬 완료로 표시한다', () => {
   const t = { state: 'DONE', x_flow: { version: 2, phase: 'closed', closure: { kind: 'local-only' } } };
   assert.equal(logic.workflowLabel(t), '종결 상태 확인 필요');
