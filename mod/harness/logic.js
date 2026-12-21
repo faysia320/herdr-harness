@@ -106,13 +106,21 @@ export function waitReasons(task, ledger, maxParallel, exempt = []) {
 }
 
 // 실행별 소요 시간과 단계별 합계. 단계 사이 대기 시간은 넣지 않는다.
+// 계약 §5 외부 실행 회차: hc 위임이 아닌 Lead 세션 서브에이전트·Lead 직접 실행. 터미널이 없어 대장 기록으로만 보인다.
+export function runnerLabel(run) {
+  const label = typeof run?.x_label === "string" && run.x_label.trim() ? ` ${run.x_label.trim()}` : "";
+  if (run?.x_runner === "subagent") return `서브에이전트${label}`;
+  if (run?.x_runner === "lead") return `Lead 직접${label}`;
+  return null;
+}
+
 export function timeline(runs, now) {
   const rows = (runs ?? []).map((run) => {
     const started = time(run.started), live = run.status === "running";
     const end = live ? now : time(run.ended);
     const failed = run.outcome && !TONE[run.outcome];
     return {
-      stage: run.stage, model: run.model, round: run.round ?? null, ms: started && end ? end - started : 0, live, note: run.note ?? null,
+      stage: run.stage, model: run.model, runner: runnerLabel(run), round: run.round ?? null, ms: started && end ? end - started : 0, live, note: run.note ?? null,
       result: run.outcome ? RESULT[run.outcome] ?? run.outcome : STATUS[run.status] ?? run.status ?? "",
       tone: live ? "live" : failed ? "bad" : TONE[run.outcome] ?? (STATUS[run.status] ? "warn" : null),
     };

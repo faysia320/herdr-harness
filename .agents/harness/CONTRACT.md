@@ -104,6 +104,19 @@
 - `outcome`(아래 코드값 또는 null), `note`(사람이 읽는 보충 문장)
 - `fingerprint_start`, `fingerprint_end`, `evidence: {transcript, models[], efforts[], skill, skill_loaded}`
 
+### 외부 실행 회차
+
+hc 위임 없이 Lead 세션의 서브에이전트나 Lead가 직접 단계를 진행할 때도 회차를 남긴다. 그래야 패널이 진행 중인 업무를 대기로 보이지 않는다.
+
+- `x_runner`: `subagent`(Lead 세션 안의 서브에이전트) 또는 `lead`(Lead 직접). 없으면 hc 위임 회차다.
+- `x_label`: 실행 주체 이름(예: 서브에이전트 이름). 없으면 null.
+- `x_by`: 기록한 Lead 터미널 주소.
+- `name`·`address`·`prompt`·`receipt`는 null이다. 터미널이 없으므로 hc 라벨·터미널 정리 대상이 아니다. `cli`·`model`·`effort`는 알면 쓰고 모르면 null이다.
+- 시작하면 `status: running`으로 추가하고 `current`를 그 회차로 둔다. 상태는 단계에 맞춰 옮긴다(research → RESEARCHING, implement → IMPLEMENTING, qa → QA).
+- 끝나면 `ended`·`status: done`·`outcome`을 쓰고 `current`를 비운다. implement가 후보 커밋을 냈으면 업무 `candidate.head`에 남긴다.
+- 외부 실행 회차는 진행 표시와 이력용이다. `qa` 외부 회차는 독립 QA PASS 수집 근거가 아니고, 게시·병합 증명의 QA 회차로 쓰지 않는다.
+- 이미 만든 worktree·브랜치를 업무에 붙일 때는 `branch`·`worktree`·`base_sha`를 쓰고 `worktree` 사건을 남긴다. 브랜치 이름은 저장소 접두 규칙과 달라도 된다.
+
 `outcome` 코드값: `ok`, `approved`, `revise`, `rejected`, `decision-needed`, `scope-violation`, `empty`, `no-result`, `fingerprint-mismatch`, `skill-mismatch`, `stopped`, `PASS`, `FAIL`, `BLOCKED`. 과거 기록에는 `CONDITIONAL PASS`가 있다.
 
 ## 6. 시각과 ID
@@ -125,8 +138,8 @@
 |---|---|
 | `add` | `title` |
 | `state` | `from`, `to`, `why` |
-| `dispatch` | `stage`, `round`, `name`, `cli`, `model` |
-| `collect` | `stage`, `round`, `outcome` |
+| `dispatch` | `stage`, `round`, `name`, `cli`, `model`. 외부 실행 회차는 `x_runner`, `x_label`도(`name`은 null) |
+| `collect` | `stage`, `round`, `outcome`. 외부 실행 회차는 `x_runner`도 |
 | `worktree` | `branch`, `worktree`, `base_sha` |
 | `set` | `field`, `value` |
 | `x_flow` | `phase`. 종결 전이는 `from`, `to`(`DONE`), `closure`(종류), 병합 종결은 `pr`, `merge`도 |

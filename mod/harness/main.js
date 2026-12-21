@@ -2,7 +2,7 @@ import { CONTRACT_VERSION as CONTRACT } from './contract.js';
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { appHome, exec, readTextFile, watchFolder, terminals, spaces, panes, machines, shared, setShared, theme, run, notify, playSound, props, closeOverlay, hc } from "herdr";
-import { span, timeline, waitReasons, ledgerCapacityNote, answerKey, answerMessage, instructionMessage, workflowPhase, workflowLabel, v2Stages, v2Progress, mergedAccepted } from "./logic.js";
+import { span, timeline, waitReasons, ledgerCapacityNote, answerKey, answerMessage, instructionMessage, workflowPhase, workflowLabel, v2Stages, v2Progress, mergedAccepted, runnerLabel } from "./logic.js";
 import { closedByDecision, decisions, userPaused, needsAnswer, blockedSummary, qaEvidence, importantRecords, changes, snapshot, recordSnapshot, seenKey, validSeen, stateLabel, leadTerminal, decisionSignature, leadReport, decisionInbox, openRequests, waitingOn } from "./attention.js";
 import { briefingContext, taskActivity, needsTerminal } from "./context.js";
 
@@ -67,7 +67,7 @@ function normalize(t) {
     ticket: typeof t.x_slug === "string" && /^ITSM-\d{4}-\d+$/.test(t.x_slug) ? t.x_slug : null,
     round: run?.round ?? null, rework: t.rework ?? 0, reason: t.blocked_reason ?? null, awaiting: t.awaiting ?? null,
     resume: t.resume_state ?? null, branch: t.branch ?? null, updated: time(t.updated), archived: Boolean(t.archived),
-    run: run && { address: run.address, cli: run.cli, model: run.model, outcome: run.outcome ?? null, live: run.status === "running", started: time(run.started) },
+    run: run && { address: run.address, cli: run.cli, model: run.model, runner: runnerLabel(run), outcome: run.outcome ?? null, live: run.status === "running", started: time(run.started) },
     runs, history: (t.history ?? []).map((h) => ({ at: time(h.at), from: h.from, to: h.to, why: h.why ?? "", x_closure: h.x_closure ?? null, closure: h.closure ?? null })),
   };
 }
@@ -291,7 +291,7 @@ export default class Harness extends View {
     const on = waitingOn(task, p), waits = on ? [{ text: `선행 업무 대기: ${on.join(", ")}` }] : task.waits;
     const key = `${p.name}/${task.id}`, opened = this.open === key, color = on ? t.dim : this.color(task.state, t);
     const term = task.run?.address ? live.get(task.run.address) : null;
-    const step = [task.round ? `${task.round}회차` : null, task.rework ? `재작업 ${task.rework}` : null].filter(Boolean);
+    const step = [task.round ? `${task.round}회차` : null, task.run?.live && task.run.runner, task.rework ? `재작업 ${task.rework}` : null].filter(Boolean);
     const activity = taskActivity(task, live, p.projectId);
     const waiting = task.awaiting ? AWAIT[task.awaiting] ?? task.awaiting : null;
     const ended = ENDED.includes(task.state);
@@ -341,7 +341,7 @@ export default class Harness extends View {
       .children(rows.map((r) => h_flex().gap(8).items_center().when(Boolean(r.note), (e) => e.tooltip(r.note))
         .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.dim).child([
           [STAGE[r.stage] ?? r.stage, r.round ? `${r.round}회차` : null].filter(Boolean).join(" "),
-          workflowPhase(task) && r.model,
+          r.runner, workflowPhase(task) && r.model,
         ].filter(Boolean).join(" · ")))
         .child(div().flex_none().text_color(t.dim).child(span(r.ms)))
         .child(div().flex_none().w(64).truncate().text_color(tone[r.tone] ?? t.dim).child(r.result))));
