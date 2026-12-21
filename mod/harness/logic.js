@@ -11,12 +11,16 @@ const baseName = (path) => path.replace(/\/+$/, "").split("/").at(-1);
 
 // v2 writer는 QA 상태 안에서도 게시와 CI를 진행한다. v1은 기존 state만 사용한다.
 export const workflowPhase = (task) => task.x_flow?.version === 2 ? task.x_flow.phase || "unknown" : null;
+// 사용자 승인 병합 종결(core/merged-closure.cjs): PR MERGED와 병합 SHA의 원격 main 포함만 확인하고 phase=closed로 닫는다.
+// 병합 증명(phase=merged)과 구분해 표시하되 병합 단계까지 칠한다.
+export const mergedAccepted = (task) => task.state === "DONE" && workflowPhase(task) === "closed" && task.x_flow.closure?.kind === "merged-accepted";
 
 export function workflowLabel(task) {
   const phase = workflowPhase(task);
   if (!phase) return null;
   if (task.state === "DONE" && phase === "closed" && task.x_flow.closure?.kind === "local-only"
       && task.x_flow.verification?.verdict === "PASS") return "로컬 QA 통과";
+  if (mergedAccepted(task)) return "병합 확인 종결";
   if (task.state === "DONE") return phase === "merged" ? "병합 완료" : "종결 상태 확인 필요";
   switch (phase) {
     case "work":
@@ -46,7 +50,7 @@ export function v2Stages(task, execution) {
 
 export function v2Progress(task) {
   const phase = workflowPhase(task);
-  if (task.state === "DONE") return phase === "merged" ? "merged" : null;
+  if (task.state === "DONE") return phase === "merged" || mergedAccepted(task) ? "merged" : null;
   if (phase === "delivery-blocked" || phase === "ci") return "ci";
   if (phase === "publish") return "publish";
   if (phase === "blocked" || phase === "diagnose") return "qa";
