@@ -115,6 +115,24 @@ test('v2 로컬 종결은 독립 QA 통과 증거가 있을 때만 로컬 완료
   assert.equal(logic.workflowLabel(t), '로컬 QA 통과');
 });
 
+test('사용자 승인 병합 종결은 병합 단계까지 칠하고 병합 확인 종결로 표시한다', async () => {
+  const closure = { kind: 'merged-accepted', pr: 2881, merge: 'cd'.repeat(20), previousState: 'QUEUED', previousPhase: 'work' };
+  const t = { state: 'DONE', x_flow: { version: 2, phase: 'closed', closure } };
+  assert.equal(logic.workflowLabel(t), '병합 확인 종결');
+  assert.equal(logic.v2Progress(t), 'merged');
+  assert.equal(logic.workflowLabel({ ...t, state: 'QA' }), 'v2 단계 확인 필요');
+  const s = setup(); install(s);
+  const record = { ...task, state: 'DONE', awaiting: null, blocked_reason: null, x_flow: { version: 2, phase: 'closed', delivery: null, closure },
+    history: [{ from: 'QUEUED', to: 'DONE', at: task.updated, closure }] };
+  s.files.set(ledgerPath, JSON.stringify({ version: 1, project: 'fixture', tasks: { a: record } }));
+  const p = await s.load(project), v = new s.Harness();
+  Object.assign(v, { projects: [p], expanded: new Set(), showEnded: true, open: 'fixture/a' });
+  v.render();
+  assert.ok(s.texts.includes('병합 확인 종결'));
+  assert.ok(!s.texts.includes('종결 상태 확인 필요'));
+  assert.ok(s.texts.some((x) => typeof x === 'string' && x.includes('PR #2881') && x.includes('병합 cdcdcdcdcdcd')), s.texts.filter((x) => String(x).includes('v2')).join('|'));
+});
+
 test('v2 목록과 펼친 카드가 게시·CI·병합을 구분하고 완료 이력에 같은 이름을 쓴다', async () => {
   for (const [phase, state, label] of [
     ['publish', 'QA', '게시 대기'], ['ci', 'QA', 'CI 대기'], ['delivery-blocked', 'BLOCKED', '병합 차단'],

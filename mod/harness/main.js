@@ -2,7 +2,7 @@ import { CONTRACT_VERSION as CONTRACT } from './contract.js';
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { appHome, exec, readTextFile, watchFolder, terminals, spaces, panes, machines, shared, setShared, theme, run, notify, playSound, props, closeOverlay, hc } from "herdr";
-import { span, timeline, waitReasons, ledgerCapacityNote, answerKey, answerMessage, instructionMessage, workflowPhase, workflowLabel, v2Stages, v2Progress } from "./logic.js";
+import { span, timeline, waitReasons, ledgerCapacityNote, answerKey, answerMessage, instructionMessage, workflowPhase, workflowLabel, v2Stages, v2Progress, mergedAccepted } from "./logic.js";
 import { closedByDecision, decisions, userPaused, needsAnswer, blockedSummary, qaEvidence, importantRecords, changes, snapshot, recordSnapshot, seenKey, validSeen, stateLabel, leadTerminal, decisionSignature, leadReport, decisionInbox, openRequests, waitingOn } from "./attention.js";
 import { briefingContext, taskActivity, needsTerminal } from "./context.js";
 
@@ -350,14 +350,15 @@ export default class Harness extends View {
   detail(task, t) {
     const rows = task.history.slice(-8).reverse();
     const phase = workflowPhase(task);
-    const delivery = phase && task.x_flow.delivery;
+    // 사용자 승인 병합 종결은 PR·병합 SHA를 delivery가 아닌 closure에 남긴다.
+    const accepted = mergedAccepted(task), delivery = phase && (accepted ? task.x_flow.closure : task.x_flow.delivery);
     const historyLabel = (state, event) => phase ? stateLabel(state, task, event) : LABEL[state] ?? state;
     const meta = [
       phase && ["file", [
         `v2 · ${taskLabel(task)}`,
         task.x_flow.verification?.verdict && `최근 검증 ${task.x_flow.verification.verdict}`,
         Number.isInteger(delivery?.pr) && `PR #${delivery.pr}`,
-        phase === "merged" && typeof delivery?.merge === "string" && `병합 ${delivery.merge.slice(0, 12)}`,
+        (phase === "merged" || accepted) && typeof delivery?.merge === "string" && `병합 ${delivery.merge.slice(0, 12)}`,
       ].filter(Boolean).join(" · ")],
       task.branch && ["git-branch", task.branch],
       task.ticket && ["file", task.ticket],
