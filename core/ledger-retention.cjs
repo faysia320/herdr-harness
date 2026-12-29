@@ -4,6 +4,7 @@ const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { renameRetry } = require('./atomic-rename.cjs');
 const policy = require('../policy/retention.json');
+const archive = require('./ledger-archive.cjs');
 const { join } = path;
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const taskName = /^[A-Za-z0-9_-]+-\d+$/;
@@ -59,6 +60,16 @@ function exists(file, dir = false) {
 }
 function files(dir) {
   return exists(dir, true) ? fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name) : [];
+}
+
+// 만료 뒤에도 대장이 크면 끝난 업무의 상세를 archive/tasks로 옮기고 요약만 남긴다. 기한은 줄이지 않는다.
+// 아직 끝난 업무의 상세가 필요한 경우(worktree가 남음·정리 미완·미해결 질문·실행 중)는 그대로 둔다. worktree를 확인하지 못해도 남긴다.
+function slim(dir, ledger, decisions, now, apply) {
+  const open = new Set(Object.values(decisions.requests).filter(r => r.status === 'open' && r.task).map(r => r.task.toUpperCase()));
+  const gone = p => { try { return path.isAbsolute(p) && !fs.lstatSync(p, { throwIfNoEntry: false }); } catch { return false; } };
+  const keep = Object.values(ledger.tasks).filter(t => open.has(t.id.toUpperCase()) || (t.worktree && !gone(t.worktree))
+    || (t.x_cleanup && t.x_cleanup.status !== 'done') || (t.runs ?? []).some(r => r.status === 'running')).map(t => t.id);
+  return archive.archive(ledger, dir, { now: new Date(now).toISOString(), keep, write: apply });
 }
 
 // archive/tasks의 고정 파일명과 발급된 버전 파일, 자동 생성한 전체 대장 백업만 허용한다.
@@ -124,16 +135,27 @@ function sweep(dir, project, { apply = false, now = Date.now(), owner = process.
     }).join('');
   }
   for (const id of ids) delete ledger.tasks[id];
-  const next = ids.length || raw.length >= policy.compact_bytes ? Buffer.from(JSON.stringify(ledger) + '\n') : raw;
+  let archived = [];
+  if (Buffer.byteLength(JSON.stringify(ledger)) >= policy.compact_bytes) {
+    // 보관 실패는 만료 처리를 막지 않는다. 보관 파일을 먼저 쓰므로 실패해도 대장에는 상세가 남는다.
+    try {
+      const slimmed = slim(dir, ledger, decisions, now, apply);
+      archived = slimmed.moved; ledger.tasks = slimmed.ledger.tasks;
+      const at = new Date(now).toISOString();
+      if (archived.length && eventText && !eventText.endsWith('\n')) eventText += '\n';
+      for (const id of archived) eventText += JSON.stringify({ at, project, task: id, event: 'set', field: 'x_archive', value: ledger.tasks[id].x_archive }) + '\n';
+    } catch (e) { errors.push('상세 보관 ' + e.message); }
+  }
+  const next = ids.length || archived.length || raw.length >= policy.compact_bytes ? Buffer.from(JSON.stringify(ledger) + '\n') : raw;
   if (apply) {
     // 원본 대장 교체 전에는 대장이 참조할 수 있는 파일을 삭제하지 않는다.
     if (!raw.equals(next)) atomic(ledgerFile, next);
-    if (dropped) atomic(events, eventText);
+    if (dropped || archived.length) atomic(events, eventText);
     for (const file of [...details, ...backups]) {
       try { fs.unlinkSync(file); } catch (e) { errors.push(path.basename(file) + ' ' + e.code); }
     }
   }
-  return { apply, ids, seq: ledger.seq, remaining: Object.keys(ledger.tasks).length,
+  return { apply, ids, archived, seq: ledger.seq, remaining: Object.keys(ledger.tasks).length,
     before: raw.length, after: next.length, events: dropped, details: details.length, backups: backups.length, errors };
 }
 
