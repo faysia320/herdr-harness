@@ -2,7 +2,8 @@
 // 어긋나면 되돌리거나 고치지 않고 단계·확보한 SHA·PR 번호와 함께 던진다. 같은 명령을 다시 실행하면 확인된 커밋·PR을 재사용한다.
 // 호출 계약은 README «명령 하나로 PR 게시»에 있다. 어댑터는 자기 Lead 잠금 안에서 부르고, 훅은 그 어댑터의 검사 처리기를 직접 부른다.
 const { createHash } = require('node:crypto');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
+const { removeScratch } = require('./atomic-rename.cjs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -172,7 +173,7 @@ function publish(task, options, hooks, exec = execute) {
         } else if (same(pr.body) !== same(body)) {
           run('gh', ['pr', 'edit', String(pr.number), '--repo', options.repository, '--body-file', join(scratch, 'body.md')]);
         }
-      } finally { rmSync(scratch, { recursive: true, force: true }); }
+      } finally { removeScratch(scratch); }
     }
     done.pr = pr.number;
     done.stage = 'PR 연결';

@@ -1,7 +1,8 @@
 // The receipt is the original QA scope. Git objects, not the current checkout,
 // establish what a later PR head and squash commit actually contain.
 const { createHash } = require('node:crypto');
-const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, writeFileSync } = require('node:fs');
+const { removeScratch } = require('./atomic-rename.cjs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const versions = require('./version-files.cjs');
@@ -102,7 +103,7 @@ function mergedTree(git, plumb, publication, main, head) {
       plumb(['update-index', '--add', '--cacheinfo', `${t.mode},${oid},${t.path}`], { env });
     }
     return { code: 0, tree: plumb(['write-tree'], { env }).text, bumped: true };
-  } finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  } finally { removeScratch(scratch); }
 }
 
 function syncHistory(git, publication, head, base, plumb) {

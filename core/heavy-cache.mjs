@@ -1,8 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, copyFileSync, existsSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, existsSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+const { removeScratch } = createRequire(import.meta.url)('./atomic-rename.cjs');
 
 // heavy 통과 캐시. 같은 작업 폴더·같은 내용·같은 명령이 이미 통과(exit 0)했으면 슬롯을 잡지 않고 재실행을 생략한다.
 // 2026-11-18~12-14 실측에서 heavy 슬롯 시간의 37%가 같은 worktree에서 같은 명령을 통과 뒤 다시 돌린 실행이었다.
@@ -45,7 +47,7 @@ export function contentTree(cwd, env = process.env) {
   } catch {
     return null;
   } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (scratch) removeScratch(scratch);
   }
 }
 
