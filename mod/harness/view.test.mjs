@@ -899,9 +899,67 @@ test('projects.json의 machine은 hc machine 이름만 받는다', async () => {
   for (const [machine, ok] of [['ket-laptop', true], [undefined, true], [null, true], ['', false], ['a/b', false], [3, false]]) {
     const s = setup(); install(s);
     s.files.set('fixture-home/mods/harness/projects.json', JSON.stringify({ projects: [{ ...project, ...(machine === undefined ? {} : { machine }) }] }));
-    const v = new s.Harness(); v.projects = []; const jobs = [], cx = { ...s.cx, spawn(fn) { jobs.push(fn(cx)); } };
-    v.refresh(cx); await Promise.all(jobs);
+    const v = new s.Harness(); v.projects = []; v.watch = () => {}; const jobs = [], cx = { ...s.cx, spawn(fn) { jobs.push(fn(cx)); }, timer: { after() {} } };
+    v.refresh(cx); while (jobs.length) await Promise.all(jobs.splice(0));
     assert.equal(v.error === null || v.error === undefined, ok, `${machine}: ${v.error}`);
     if (ok) assert.equal(v.projects[0].machine ?? null, machine ?? null);
   }
+});
+
+// 원격 대장 읽기를 붙잡아 둘 수 있는 로컬 2개 + 원격 1개 구성.
+function remoteFixture() {
+  const s = refreshFixture(), ket = { name: 'ket', root: 'C:/ket', machine: 'ket-laptop' }, ledger = `${ket.root}/state/ledger.json`;
+  s.files.set(`${ket.root}/.agents/harness/config.json`, JSON.stringify({ project: { id: 'ket', state_dir: 'state' } }));
+  const state = (value) => JSON.stringify({ version: 1, project: 'ket', tasks: { k: { ...task, id: 'k', state: value } } });
+  s.files.set(ledger, state('QA'));
+  // 원격을 목록 처음에 두어 늦게 도착해도 목록 순서를 지키는지 본다.
+  s.files.set('fixture-home/mods/harness/projects.json', JSON.stringify({ projects: [ket, project, s.other] }));
+  const hold = () => { let release; s.files.set(ledger, new Promise((resolve) => { release = resolve; })); return release; };
+  const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
+  const seen = (name) => { const p = s.v.projects.find((x) => x.name === name); return s.v.reading({ project: p ?? null, machine: name === 'ket' ? 'ket-laptop' : null }); };
+  const pauses = () => s.timers.filter((t) => t.ms === 15000);
+  return { ...s, ket, ledger, state, hold, flush, seen, pauses };
+}
+
+test('느린 원격 조회는 로컬 갱신을 막지 않고 스피너는 읽는 프로젝트에서만 돈다', async () => {
+  const s = remoteFixture(), release = s.hold();
+  s.v.refresh(s.cx); await s.flush();
+  assert.equal(s.v.loading, false); assert.deepEqual(s.v.projects.map((p) => p.name), ['fixture', 'other']);
+  assert.equal(s.seen('fixture'), false); assert.equal(s.seen('ket'), true, '첫 원격 조회 중에는 그 머신에서만 확인 중이다');
+  // 원격을 읽는 동안에도 로컬 변경은 바로 반영한다.
+  s.files.set(ledgerPath, JSON.stringify({ version: 1, project: 'fixture', tasks: { a: { ...task, state: 'DONE' } } }));
+  s.v.scheduleRefresh(s.cx, [project.root]); s.tick();
+  assert.equal(s.seen('fixture'), true); assert.equal(s.seen('other'), false);
+  await s.flush();
+  assert.equal(s.v.projects.find((p) => p.name === 'fixture').tasks[0].state, 'DONE'); assert.equal(s.seen('fixture'), false);
+  release(s.state('QA')); await s.drain();
+  assert.deepEqual(s.v.projects.map((p) => p.name), ['ket', 'fixture', 'other']); assert.equal(s.seen('ket'), false);
+});
+
+test('원격은 조회가 끝난 뒤 15초를 쉬고 한 줄로만 반복하며 등록이 빠지면 멈춘다', async () => {
+  const s = remoteFixture(); s.v.refresh(s.cx); await s.drain();
+  assert.equal(s.pauses().length, 1);
+  s.reads.length = 0; s.v.refresh(s.cx); await s.drain();
+  assert.equal(s.pauses().length, 1, '쉬는 중 전체 조회가 와도 원격 반복을 늘리지 않는다');
+  assert.equal(s.reads.includes(s.ledger), false);
+  s.files.set(s.ledger, s.state('DONE')); s.timers.shift().fn(s.cx); await s.drain();
+  assert.equal(s.v.projects[0].tasks[0].state, 'DONE'); assert.equal(s.pauses().length, 1);
+  // 읽는 도중 등록이 빠지면 늦은 결과를 되살리지 않는다.
+  const release = s.hold(); s.timers.shift().fn(s.cx); await s.flush();
+  s.files.set('fixture-home/mods/harness/projects.json', JSON.stringify({ projects: [project, s.other] }));
+  s.v.refresh(s.cx); await s.flush(); release(s.state('QA')); await s.drain();
+  assert.deepEqual(s.v.projects.map((p) => p.name), ['fixture', 'other']);
+  s.timers.shift().fn(s.cx); await s.drain(); assert.equal(s.timers.length, 0);
+});
+
+test('2분 넘게 끝나지 않는 원격 조회만 버리고 다시 읽으며 로컬에는 오류를 띄우지 않는다', async () => {
+  const s = remoteFixture(); s.v.refresh(s.cx); await s.drain();
+  const release = s.hold(); s.timers.shift().fn(s.cx); await s.flush();
+  const read = [...s.v.remoteReads.values()][0];
+  read.since -= 60000; s.v.refresh(s.cx); await s.flush();
+  assert.equal([...s.v.remoteReads.values()][0], read, '느리기만 한 조회는 기다린다');
+  read.since -= 60000; s.files.set(s.ledger, s.state('DONE')); s.v.refresh(s.cx); await s.flush();
+  assert.equal(s.v.error, null); assert.equal(s.v.projects[0].stale, false); assert.equal(s.v.projects[0].tasks[0].state, 'DONE');
+  release(s.state('QA')); await s.drain();
+  assert.equal(s.v.projects[0].tasks[0].state, 'DONE'); assert.equal(s.pauses().length, 1);
 });

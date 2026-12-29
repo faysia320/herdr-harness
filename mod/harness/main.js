@@ -15,6 +15,8 @@ const DAY = 24 * 3600 * 1000;
 const showsLocalResources = context => !context.machine && (context.kind === "basic" || context.kind === "harness");
 // 조회가 이보다 오래 끝나지 않으면 멈춘 것으로 보고 다음 주기에 다시 읽는다.
 const STUCK = 30000;
+// 원격 조회는 파일마다 원격 셸을 띄워 수십 초가 걸린다. 끝난 뒤 쉬었다가 다시 읽고, 멈춤 판정도 길게 둔다.
+const REMOTE_PAUSE = 15000, REMOTE_STUCK = 120000;
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 
 // 화면에만 쓰는 한국어 이름. 대장 값(계약 코드값)은 그대로 둔다.
@@ -145,12 +147,8 @@ export default class Harness extends View {
     this.answerInput.on("submit", (_e, cx) => this.submitTyped(cx));
     this.refresh(cx);
     // 시각과 열린 자원 카드는 15초마다, 대장 감시 누락은 60초 전체 조회로 갱신한다.
-    // 원격 프로젝트는 폴더 감시가 없으므로 15초마다 그 프로젝트만 다시 읽는다.
-    cx.timer.every(15000, (cx) => {
-      this.refreshResources(cx); cx.notify();
-      const remote = (this.projects ?? []).filter((p) => p.machine).map(where);
-      if (remote.length) this.scheduleRefresh(cx, remote);
-    });
+    // 원격 프로젝트는 폴더 감시가 없으므로 refreshRemote가 따로 반복해 읽는다.
+    cx.timer.every(15000, (cx) => { this.refreshResources(cx); cx.notify(); });
     cx.timer.every(60000, (cx) => this.refresh(cx));
   }
 
@@ -192,6 +190,62 @@ export default class Harness extends View {
     });
   }
 
+  // 못 읽은 자료 대신 마지막 정상 자료를 남긴다.
+  keepPrevious(p) {
+    // 설정 자체를 못 읽으면 동일 폴더의 마지막 자료를 stale로 보존한다. 확인된 다른 ID는 섞지 않는다.
+    const previous = this.projects.find((old) => where(old) === where(p) && (p.projectId === null || old.projectId === p.projectId));
+    if (p.stale && previous) return { ...previous, stale: true, note: `${p.note} · 마지막 정상 자료 표시` };
+    if (p.decisionStatus !== "ready" && previous?.requests?.length) return { ...p, requests: previous.requests, decisionNote: `${p.decisionNote} · 마지막 정상 질문 유지` };
+    return p;
+  }
+
+  // 원격 프로젝트 하나를 읽고, 끝난 뒤 REMOTE_PAUSE를 쉬고 다시 읽는다. 로컬 조회(this.loading)와 서로 기다리지 않는다.
+  refreshRemote(cx, key) {
+    const entry = () => this.remotes.find((p) => where(p) === key);
+    const target = entry();
+    if (!target) { this.remoteReads.delete(key); return; }
+    const read = { loading: true, since: Date.now() };
+    this.remoteReads.set(key, read);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      // 멈춘 것으로 보고 버린 조회가 늦게 끝나도 새 자료를 덮어쓰거나 반복을 늘리지 않는다.
+      const current = () => this.remoteReads.get(key) === read;
+      try {
+        const loaded = await load({ name: target.name, root: target.root, machine: target.machine });
+        if (!current() || !entry()) return;
+        const p = this.keepPrevious(loaded), order = (x) => this.order.indexOf(where(x));
+        const projects = [...this.projects.filter((old) => where(old) !== key), p].sort((a, b) => order(a) - order(b));
+        this.alert(projects);
+        this.projects = projects;
+      } catch (e) { if (current()) this.error = String(e); }
+      finally {
+        if (!current()) return;
+        read.loading = false; cx.notify();
+        cx.timer.after(REMOTE_PAUSE, (cx) => { if (current()) this.refreshRemote(cx, key); });
+      }
+    });
+  }
+
+  // 목록을 읽을 때마다 새로 등록된 원격을 시작하고, 끝나지 않는 조회는 버리고 다시 시작한다.
+  startRemotes(cx) {
+    this.remoteReads ??= new Map();
+    for (const key of this.remotes.map(where)) {
+      const read = this.remoteReads.get(key);
+      if (read && !(read.loading && Date.now() - read.since >= REMOTE_STUCK)) continue;
+      if (read) this.projects = this.projects.map((p) => where(p) === key ? { ...p, stale: true, note: "원격 조회가 끝나지 않아 다시 읽는 중 · 마지막 정상 자료 표시" } : p);
+      this.refreshRemote(cx, key);
+    }
+  }
+
+  // 지금 보는 프로젝트를 읽는 중인지. 아직 연결된 프로젝트가 없으면 목록이나 그 머신의 첫 조회를 기다리는지 본다.
+  reading({ project, machine }) {
+    if (project?.machine) return Boolean(this.remoteReads?.get(where(project))?.loading);
+    if (project) return Boolean(this.loading && (!this.loadingRoots || this.loadingRoots.has(where(project))));
+    return Boolean(this.loading && !this.loadingRoots) || Boolean(machine && this.remotes?.some((p) => p.machine === machine
+      && this.remoteReads?.get(where(p))?.loading && !this.projects.some((old) => where(old) === where(p))));
+  }
+
+  // 로컬 프로젝트를 읽는다. 전체 조회는 projects.json도 다시 읽고 원격 조회를 시작·정리한다.
   refresh(cx, roots = null) {
     if (this.loading) {
       if (Date.now() - this.loadingSince < STUCK) { this.scheduleRefresh(cx, roots); return; }
@@ -202,7 +256,7 @@ export default class Harness extends View {
     const targets = roots === null ? null : new Set(roots.map(norm));
     if (targets === null) { this.pendingFull = false; this.pendingRoots?.clear(); }
     const generation = this.generation = (this.generation ?? 0) + 1;
-    this.loading = true; this.loadingSince = Date.now();
+    this.loading = true; this.loadingSince = Date.now(); this.loadingRoots = targets;
     cx.spawn(async (cx) => {
       // 버린 조회가 늦게 끝나도 새 자료를 덮어쓰거나 진행 표시를 끄지 않는다.
       const current = () => generation === this.generation;
@@ -211,23 +265,23 @@ export default class Harness extends View {
         if (targets === null && !Array.isArray(list?.projects)) throw new Error("mods/harness/projects.json을 읽지 못했습니다");
         if (targets === null && list.projects.some((p) => typeof p?.root !== "string" || !p.root || typeof p.name !== "string" || !p.name)) throw new Error("프로젝트 이름과 저장소 경로가 올바르지 않습니다");
         if (targets === null && list.projects.some((p) => p.machine != null && (typeof p.machine !== "string" || !p.machine || p.machine.includes("/")))) throw new Error("프로젝트 machine은 hc machine 이름이어야 합니다");
-        const loaded = await Promise.all((targets === null ? list.projects : this.projects).map((p) =>
-          targets !== null && !targets.has(where(p)) ? p : load({ name: p.name, root: p.root, machine: p.machine ?? null })));
+        const locals = (targets === null ? list.projects : this.projects).filter((p) => !p.machine && (targets === null || targets.has(where(p))));
+        const loaded = await Promise.all(locals.map((p) => load({ name: p.name, root: p.root, machine: null })));
         if (!current()) return;
-        const projects = loaded.map((p) => {
-          if (targets !== null && !targets.has(where(p))) return p;
-          // 설정 자체를 못 읽으면 동일 폴더의 마지막 자료를 stale로 보존한다. 확인된 다른 ID는 섞지 않는다.
-          const previous = this.projects.find((old) => where(old) === where(p) && (p.projectId === null || old.projectId === p.projectId));
-          if (p.stale && previous) return { ...previous, stale: true, note: `${p.note} · 마지막 정상 자료 표시` };
-          if (p.decisionStatus !== "ready" && previous?.requests?.length) return { ...p, requests: previous.requests, decisionNote: `${p.decisionNote} · 마지막 정상 질문 유지` };
-          return p;
-        });
+        const fresh = new Map(loaded.map((p) => [where(p), this.keepPrevious(p)]));
+        // 읽는 동안 원격 조회가 바꾼 자료를 되돌리지 않도록 지금의 projects에 합친다.
+        const projects = targets !== null ? this.projects.map((p) => fresh.get(where(p)) ?? p)
+          : list.projects.map((p) => fresh.get(where(p)) ?? this.projects.find((old) => where(old) === where(p))).filter(Boolean);
         this.alert(projects);
         this.projects = projects;
-        if (targets === null) this.error = null;
+        if (targets === null) {
+          this.error = null;
+          this.order = list.projects.map(where); this.remotes = list.projects.filter((p) => p.machine);
+          this.startRemotes(cx);
+        }
         this.watch(`${appHome()}/mods/harness`, cx);
         for (const p of projects) {
-          if (p.machine) continue; // 원격 폴더는 감시할 수 없어 15초 조회로 갱신한다.
+          if (p.machine) continue; // 원격 폴더는 감시할 수 없어 refreshRemote가 반복해 읽는다.
           this.watch(`${p.root}/.agents/harness`, cx);
           if (p.dir) this.watch(p.dir, cx);
         }
@@ -785,7 +839,7 @@ export default class Harness extends View {
     const requests = p ? openRequests(p) : [];
     const needs = p ? requests.length + tasks.filter((task) => needsAnswer(task) && !requests.some((r) => r.task === task.id)).length : context.agents.filter(needsTerminal).length;
     const unseen = p ? changes(p, shared(seenKey(p))).length : null;
-    const mode = ["unavailable", "loading"].includes(context.kind) ? "연결 확인 필요" : p ? p.stale || this.error ? "하네스 확인 필요" : "하네스 연결" : this.error || this.loading ? "하네스 연결 확인 중" : "기본 브리핑";
+    const mode = ["unavailable", "loading"].includes(context.kind) ? "연결 확인 필요" : p ? p.stale || this.error ? "하네스 확인 필요" : "하네스 연결" : this.error || this.reading(context) ? "하네스 연결 확인 중" : "기본 브리핑";
     const ready = p && !p.stale && !this.error && p.decisionStatus === "ready";
     const summary = p ? [ready ? needs ? `내 답변 필요 ${needs}건` : "내 답변 필요 없음" : "결정 상태 확인 필요", p.stale || this.error ? "업무 상태 확인 필요" : null, unseen ? `최근 결과 ${unseen}건` : null].filter(Boolean).join(" · ")
       : ["unavailable", "loading", "none"].includes(context.kind) ? "현재 상태 확인 불가" : `에이전트 ${context.agents.length} · 터미널 확인 ${needs}`;
@@ -793,7 +847,7 @@ export default class Harness extends View {
       .child(h_flex().gap(8).items_start()
         .child(div().flex_1().min_w(0).whitespace_normal().font_medium().text_size(14).child(context.name))
         .child(div().flex_none().px(6).py(2).rounded(4).text_size(11).text_color(t.muted).bg(t.raised).child(mode))
-        .when(this.loading, (e) => e.child(svg(ICON("spinner")).size(12).flex_none().text_color(t.dim).spin(900)))
+        .when(this.reading(context), (e) => e.child(svg(ICON("spinner")).size(12).flex_none().text_color(t.dim).spin(900)))
         .when(Boolean(overlay), (e) => e.child(div().id("harness-close").px(6).cursor_pointer().text_color(t.dim).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click(() => closeOverlay(overlay)).child("✕"))))
       .when(Boolean(context.branch || context.machine || context.cwd), (e) => e.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(context.cwd ?? "").child([context.branch, context.machine, context.cwd].filter(Boolean).join(" · "))))
