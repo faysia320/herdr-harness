@@ -24,7 +24,8 @@ const fileFor = (task) => {
   return file;
 };
 
-// 대상: 끝난 지 min_age_hours가 지났고, 최근 끝난 keep_recent건이 아니며, 남은 업무가 의존하지 않고, 호출자가 붙잡지 않은 업무.
+// 대상: 끝난 지 min_age_hours가 지났고, 최근 끝난 keep_recent건이 아니며, 호출자가 붙잡지 않은 업무.
+// 남은 업무의 선행이라도 DONE이면 대상이다. 의존 확인은 요약에 남는 state만 읽는다. FAILED 선행은 다시 열 수 있어 남긴다.
 // 호출자는 worktree가 남은 업무(게시·정리 전)와 미해소 질문이 걸린 업무를 keep으로 넘긴다.
 function plan(ledger, options = {}) {
   if (defaults.version !== 1 || !ledger?.tasks) fail('대장 보관 정책 또는 대장 형식이 올바르지 않다.');
@@ -36,7 +37,7 @@ function plan(ledger, options = {}) {
   const needed = new Set(tasks.filter((t) => !ENDED.includes(t.state)).flatMap((t) => t.depends ?? []));
   const ended = tasks.filter((t) => ENDED.includes(t.state) && !t.x_archive).sort((a, b) => (ms(b.updated) ?? 0) - (ms(a.updated) ?? 0));
   const recent = new Set(ended.slice(0, keepRecent).map((t) => t.id));
-  return ended.filter((t) => !recent.has(t.id) && !needed.has(t.id) && !keep.has(t.id) && !t.current
+  return ended.filter((t) => !recent.has(t.id) && !(t.state === 'FAILED' && needed.has(t.id)) && !keep.has(t.id) && !t.current
     && ms(t.updated) !== null && now - ms(t.updated) >= minAge).map((t) => t.id);
 }
 
@@ -51,7 +52,7 @@ function summarize(task, file, at) {
 }
 
 // 보관 파일을 먼저 쓰고 새 대장을 돌려준다. 호출자는 같은 잠금 안에서 돌려받은 대장을 원자 저장한다.
-// 같은 내용의 보관 파일은 재사용한다. 기존 파일은 덮어쓰지 않고, 내용이 다르면 지문을 붙인 새 파일에 쓴다.
+// write:false면 파일을 쓰지 않고 결과만 계산한다. 같은 내용의 보관 파일은 재사용한다. 기존 파일은 덮어쓰지 않고, 내용이 다르면 지문을 붙인 새 파일에 쓴다.
 function archive(ledger, stateDir, options = {}) {
   if (!path.isAbsolute(stateDir ?? '')) fail('상태 폴더는 절대 경로여야 한다.');
   const at = options.now ?? new Date().toISOString();
@@ -66,7 +67,7 @@ function archive(ledger, stateDir, options = {}) {
     if (fs.existsSync(where(file)) && digest(fs.readFileSync(where(file))) !== sha) file = versionOf(id, sha);
     const target = where(file);
     if (fs.existsSync(target)) { if (digest(fs.readFileSync(target)) !== sha) fail(`이미 다른 내용의 보관 파일이 있다: ${file}`); }
-    else {
+    else if (options.write !== false) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(`${target}.tmp`, bytes); renameRetry(`${target}.tmp`, target);
     }
