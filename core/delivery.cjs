@@ -1,5 +1,7 @@
 // PR의 실시간 상태를 직접 읽는다. 호출자가 전달한 CI 성공이나 병합 결과는 믿지 않는다.
 const { spawnSync } = require('node:child_process');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { mergeGate, missingRemaining } = require('./workflow.cjs');
 const { verifyPublication, syncHistory, mergedTree, candidateInTree, checksAtHead } = require('./dev14.cjs');
 function execute(cwd, cmd, args, allowFailure = false, { env } = {}) {
@@ -56,6 +58,12 @@ function mainProtection(exec, cwd, repo, detailed) {
   return {strict, known:Boolean(detailed) && (strict || !declared), configured, reviewRequired};
 }
 
+function declaredVersionFiles(cwd) {
+  const file = join(cwd, '.agents/harness/config.json');
+  if (!existsSync(file)) return undefined;
+  // 설정을 읽지 못하면 선언이 없는 것으로 보고 기존 규칙(겹치면 재QA)으로 판정한다.
+  try { return JSON.parse(readFileSync(file, 'utf8')).delivery?.version_files; } catch { return undefined; }
+}
 function deliver(input, exec = execute) {
   const { cwd, flow, branch, apply = false, dev14, proofOnly = false } = input;
   if (proofOnly && (!dev14 || apply)) throw new Error('병합 증명 조회에는 DEV-14 후보가 필요하고 --apply와 함께 쓸 수 없다.');
@@ -101,7 +109,9 @@ function deliver(input, exec = execute) {
   let publication, policy;
   if (dev14) {
     git('fetch','--no-write-fetch-head','--no-tags',urls[0],`refs/pull/${number}/head`);
-    publication=verifyPublication(git, oid => exec(cwd,'git',['cat-file','blob',oid]).bytes, flow, dev14);
+    // 어댑터가 목록을 넘기지 않으면 업무 worktree의 저장소 설정(delivery.version_files)을 쓴다.
+    const versionFiles=dev14.versionFiles ?? declaredVersionFiles(cwd);
+    publication=verifyPublication(git, oid => exec(cwd,'git',['cat-file','blob',oid]).bytes, flow, {...dev14,versionFiles});
     policy=mainProtection(exec,cwd,repo,true);
   }
   const verifyMerged = p => {
