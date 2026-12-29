@@ -4,12 +4,23 @@ const os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const artifacts=require('./artifact-policy.cjs');
 const {removeScratch}=require('./atomic-rename.cjs');
+// 후보 계산의 git은 heavy 슬롯 밖에서 돌아 PC가 바쁘면 평소 몇 초인 add -A도 30초를 넘는다. 검사가 끝난 뒤에도 한 번 더 계산하므로
+// 여기서 끊기면 통과한 QA까지 잃는다. 넉넉히 기다리고, 끊기면 어느 명령인지 알린다. 다시 시도하면 처음부터 다시 돌아 더 늦다.
+const GIT_TIMEOUT=180000;
+function runGit(args, options) {
+  const timeout=Number(process.env.HERDR_RECEIPT_GIT_TIMEOUT_MS)||GIT_TIMEOUT;
+  try { return execFileSync('git',args,{timeout,...options}); }
+  catch(e) {
+    if(e.code==='ETIMEDOUT') e.message=`git ${args.slice(0,3).join(' ')}이(가) ${timeout/1000}초 안에 끝나지 않았다. PC 부하를 확인한 뒤 다시 발급한다(${options.cwd}).`;
+    throw e;
+  }
+}
 // 임시 index를 실제 index의 mode·blob·stage와 skip-worktree 표시만으로 채운다. stat 캐시는 옮기지 않으므로
 // 같은 길이·같은 초 mtime으로 바뀐 미스테이지 파일도 뒤이은 add -A가 작업 트리 내용을 다시 읽는다.
 // 경로는 원시 바이트로 한 번에 넘겨 파일별 Git 프로세스를 만들지 않는다. 실제 index가 없으면 HEAD에서 시작한다.
 // base는 실제 index를 읽는 호출의 env다.
 function seedIndex(cwd, env, base=process.env) {
-  const git=(args,e,input)=>execFileSync('git',args,{cwd,env:e,input,windowsHide:true,stdio:[input===undefined?'ignore':'pipe','pipe','pipe'],maxBuffer:256<<20,timeout:30000});
+  const git=(args,e,input)=>runGit(args,{cwd,env:e,input,windowsHide:true,stdio:[input===undefined?'ignore':'pipe','pipe','pipe'],maxBuffer:256<<20});
   const real=path.resolve(cwd,git(['rev-parse','--git-path','index'],base).toString('utf8').trim());
   if(!fs.existsSync(real)){git(['read-tree','HEAD'],env);return;}
   const out=git(['ls-files','-s','-t','-z'],base),info=[],skip=[];
@@ -24,7 +35,7 @@ function seedIndex(cwd, env, base=process.env) {
 // source는 모든 git 호출의 바탕 env다. receiptTreeCheck는 임시 객체 저장소를 가리키는 env를 넘긴다.
 function candidateTree(cwd, source=process.env) {
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'herdr-proof-'));
-  const git=(args,env)=>execFileSync('git',args,{cwd,env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],timeout:30000}).trim();
+  const git=(args,env)=>runGit(args,{cwd,env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trim();
   try {
     const env={...source,GIT_INDEX_FILE:path.join(scratch,'index')};
     seedIndex(cwd,env,source);
@@ -49,7 +60,7 @@ function processViolations(cwd, changes) {
 // source는 모든 git 호출의 바탕 env다. 발급기는 임시 객체 저장소를 가리키는 env를 넘긴다.
 function publishTree(cwd, base, source=process.env) {
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'herdr-proof-'));
-  const git=(args,env,input)=>execFileSync('git',args,{cwd,env,input,encoding:'utf8',windowsHide:true,stdio:[input===undefined?'ignore':'pipe','pipe','pipe'],maxBuffer:64<<20,timeout:30000});
+  const git=(args,env,input)=>runGit(args,{cwd,env,input,encoding:'utf8',windowsHide:true,stdio:[input===undefined?'ignore':'pipe','pipe','pipe'],maxBuffer:64<<20});
   try {
     const env={...source,GIT_INDEX_FILE:path.join(scratch,'index')};
     seedIndex(cwd,env,source);
@@ -70,7 +81,7 @@ function publishTree(cwd, base, source=process.env) {
 // 발급·검사 한 번 동안만 쓰는 임시 객체 저장소. 이 env의 git 호출은 새 객체를 임시 폴더에 쓰고 원래 objects는 읽기만 한다.
 // 검사 명령에는 넘기지 않는다. 시험이 만드는 별도 저장소의 객체까지 이 폴더에 묶이기 때문이다.
 function privateObjects(worktree) {
-  const shared=path.resolve(worktree,execFileSync('git',['rev-parse','--git-path','objects'],{cwd:worktree,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],timeout:30000}).trim());
+  const shared=path.resolve(worktree,runGit(['rev-parse','--git-path','objects'],{cwd:worktree,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trim());
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'herdr-proof-')),objects=path.join(dir,'objects');
   fs.mkdirSync(objects);
   const alternates=[shared,process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(path.delimiter);
@@ -85,7 +96,7 @@ function receiptTreeCheck({worktree, base, tree}) {
   const {candidateBinding}=require('./qa-receipt-policy.cjs');
   const store=privateObjects(worktree);
   try {
-    const git=(...args)=>{const out=execFileSync('git',args,{cwd:worktree,env:store.env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],maxBuffer:64<<20,timeout:30000});return out.includes('\0')?out:out.trim();};
+    const git=(...args)=>{const out=runGit(args,{cwd:worktree,env:store.env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],maxBuffer:64<<20});return out.includes('\0')?out:out.trim();};
     const publish=publishTree(worktree,base,store.env),v1=candidateTree(worktree,store.env);
     const outside=git('diff-tree','-r','--no-renames','--name-only','-z',v1,publish).split('\0').filter(p=>p&&!/^docs\/(tasks|projects)\//.test(p));
     return {match:publish===tree,tree:publish,outside,binding:candidateBinding(git,base,base,publish)};

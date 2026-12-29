@@ -20,7 +20,7 @@ const tail = text => String(text ?? '').trim().split(/\r?\n/).slice(-3).join(' /
 
 function gitIn(cwd, env = process.env) {
   return (...args) => {
-    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, timeout: 60000 });
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, timeout: 180000 });
     if (r.error || r.status !== 0) throw Error('git ' + args[0] + ' 실패: ' + (r.error?.message ?? r.stderr.trim()));
     return r.stdout.includes('\0') ? r.stdout : r.stdout.trim();
   };
