@@ -3,6 +3,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const artifacts=require('./artifact-policy.cjs');
+const {removeScratch}=require('./atomic-rename.cjs');
 // 임시 index를 실제 index의 mode·blob·stage와 skip-worktree 표시만으로 채운다. stat 캐시는 옮기지 않으므로
 // 같은 길이·같은 초 mtime으로 바뀐 미스테이지 파일도 뒤이은 add -A가 작업 트리 내용을 다시 읽는다.
 // 경로는 원시 바이트로 한 번에 넘겨 파일별 Git 프로세스를 만들지 않는다. 실제 index가 없으면 HEAD에서 시작한다.
@@ -32,7 +33,7 @@ function candidateTree(cwd, source=process.env) {
     // add가 작업 바이트를 기록한 index의 지문이다. 큰 저장소의 기존 blob 존재 여부를 다시 읽지 않는다.
     // 실제 게시·병합 때는 커밋 blob/tree를 별도로 검증한다.
     return git(['write-tree','--missing-ok'],env);
-  } finally { fs.rmSync(scratch,{recursive:true,force:true,maxRetries:5,retryDelay:100}); }
+  } finally { removeScratch(scratch); }
 }
 // QA 실행 영수증 v2(발급기)의 후보 tree. CI 검증기가 실제 게시 커밋에서 보는 B→PR head 행과 같아지도록,
 // 과정 문서 폴더를 통째로 빼지 않고 기준 커밋 B 대비 실제 변경에만 과정 산출물 게시 정책(artifact-policy violations)을 적용한다.
@@ -64,7 +65,7 @@ function publishTree(cwd, base, source=process.env) {
     const info=rows.filter(r=>blocked.has(r.path)).map(r=>(r.status==='A'?'0 '+'0'.repeat(40):r.mode+' '+r.oid)+'\t'+r.path+'\0').join('');
     if(info)git(['update-index','-z','--index-info'],env,info);
     return git(['write-tree','--missing-ok'],env).trim();
-  } finally { fs.rmSync(scratch,{recursive:true,force:true,maxRetries:5,retryDelay:100}); }
+  } finally { removeScratch(scratch); }
 }
 // 발급·검사 한 번 동안만 쓰는 임시 객체 저장소. 이 env의 git 호출은 새 객체를 임시 폴더에 쓰고 원래 objects는 읽기만 한다.
 // 검사 명령에는 넘기지 않는다. 시험이 만드는 별도 저장소의 객체까지 이 폴더에 묶이기 때문이다.
@@ -74,7 +75,7 @@ function privateObjects(worktree) {
   fs.mkdirSync(objects);
   const alternates=[shared,process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(path.delimiter);
   return {env:{...process.env,GIT_OBJECT_DIRECTORY:objects,GIT_ALTERNATE_OBJECT_DIRECTORIES:alternates},
-    remove:()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100})};
+    remove:()=>removeScratch(dir)};
 }
 // 어댑터용 발급 뒤 tree 검증. 발급기는 후보 객체를 임시 저장소에 쓰고 지우므로 반환 tree를 git으로 읽지 않는다.
 // 같은 방식의 임시 저장소에서 v2 publishTree와 v1 candidateTree를 다시 계산해 비교하고 끝나면 지운다. 공유 objects·실제 index는 바꾸지 않는다.

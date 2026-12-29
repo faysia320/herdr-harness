@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decisionStore } from '../core/decision-store.js';
-const { renameRetry } = createRequire(import.meta.url)('../core/atomic-rename.cjs');
+const { renameRetry, removeRetry, removeScratch } = createRequire(import.meta.url)('../core/atomic-rename.cjs');
 
 const dir = (t) => {
   const d = mkdtempSync(join(tmpdir(), 'hh-atomic-'));
@@ -76,4 +77,25 @@ test('decision resolve는 rename이 계속 실패하면 오류를 내고 원본�
   assert.equal(calls(), 21);
   assert.deepEqual(readFileSync(f.file), before);
   assert.deepEqual(readdirSync(f.stateDir), ['decisions.json']);
+});
+
+test('폴더 삭제: 다른 프로세스가 작업 폴더로 잠시 잡고 있어도 풀릴 때까지 기다려 지운다', async (t) => {
+  const d = dir(t), held = join(d, 'held'); fs.mkdirSync(held); writeFileSync(join(held, 'a'), '1');
+  const child = spawn(process.execPath, ['-e', "console.log('on'); setTimeout(() => {}, 700)"], { cwd: held, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  const closed = new Promise(done => child.on('close', done));
+  await new Promise(done => child.stdout.once('data', done));
+  assert.equal(removeScratch(held, { retries: 100 }), true);
+  assert.equal(fs.existsSync(held), false);
+  await closed;
+});
+
+test('폴더 삭제: 끝내 못 지우면 임시 폴더는 경고만 하고 출력 폴더는 오류를 던진다', (t) => {
+  let calls = 0; const warned = t.mock.method(console, 'error', () => {});
+  const options = { retries: 3, delay: 1, remove: () => { calls++; throw failure('EPERM'); } };
+  assert.equal(removeScratch('x', options), false);
+  assert.equal(calls, 4); assert.match(warned.mock.calls[0].arguments[0], /임시 폴더를 지우지 못해 남긴다\(EPERM\): x/);
+  assert.throws(() => removeRetry('x', options), { code: 'EPERM' });
+  calls = 0;
+  assert.throws(() => removeRetry('x', { ...options, remove: () => { calls++; throw failure('EINVAL'); } }), { code: 'EINVAL' });
+  assert.equal(calls, 1);
 });

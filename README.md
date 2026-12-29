@@ -413,7 +413,7 @@ CI는 최소 필수 검사만 한다. 전체 시험은 개발·독립 QA 단계�
 
 | 구성 | 파일 | 실행하는 곳 |
 |---|---|---|
-| 공유 계약(후보 지문·정책·PR 본문 봉투·PR 판정) | `core/qa-receipt-policy.cjs`(`core/dev14.cjs`의 `changes`와 `core/version-files.cjs`를 쓴다) | 발급기·CI |
+| 공유 계약(후보 지문·정책·PR 본문 봉투·PR 판정) | `core/qa-receipt-policy.cjs`(`core/dev14.cjs`의 `changes`, `core/version-files.cjs`, `core/atomic-rename.cjs`를 쓴다) | 발급기·CI |
 | 발급기 | `core/qa-receipt-runner.mjs`, `bin/qa-receipt.mjs` | 독립 QA·로컬 |
 | CI 검증기 | `bin/verify-qa-receipt.mjs` | 저장소 CI(release 없음) |
 | 저장소 정책 | 저장소별 파일(`policy/qa-receipt.json`은 형식 예·fixture. HH는 사용 안 함) | 저장소별 |

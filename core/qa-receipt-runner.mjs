@@ -2,7 +2,7 @@
 // 모두 통과하고 후보가 그대로일 때만 receipt.json과 PR 본문용 envelope.txt를 쓴다.
 // Docker·이미지·사본 준비에 실패하면 영수증 없이 BLOCKED, 검사가 실패하면 FAIL이다. 하네스 독립 QA와 하네스 밖 PR이 같은 함수를 쓴다.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { arch, release as osRelease } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -10,7 +10,7 @@ import { runTree } from './process.js';
 
 const require = createRequire(import.meta.url);
 const { publishTree, privateObjects } = require('./verification-receipt.cjs');
-const { renameRetry } = require('./atomic-rename.cjs');
+const { renameRetry, removeRetry, removeScratch } = require('./atomic-rename.cjs');
 const contract = require('./qa-receipt-policy.cjs');
 export const runnerId = { id: 'herdr-qa-receipt', version: 1 };
 export const hostName = () => contract.hostNames[process.platform] ?? process.platform;
@@ -110,7 +110,7 @@ async function dockerCheck(ctx, platform, check) {
   } finally {
     // 시간 초과·중단으로 남은 컨테이너를 지운다. --rm으로 이미 없으면 실패를 무시한다. 사본 tar는 로그와 함께 보관하지 않는다.
     await docker(['rm', '-f', name], 60000);
-    rmSync(input, { recursive: true, force: true });
+    removeScratch(input);
   }
 }
 
@@ -151,7 +151,7 @@ async function issue({ worktree, base, run, round, heavy, release, policy, hostO
   try { git('merge-base', '--is-ancestor', commit, 'HEAD'); } catch { throw Error('기준 커밋이 작업공간 HEAD의 조상이 아니다: ' + base); }
   const out = join(worktree, ...rel.split('/'));
   // 재시도를 시작하면 같은 회차의 이전 결과·영수증부터 지운다. 이전 PASS가 새 실행의 결과처럼 남지 않는다.
-  rmSync(out, { recursive: true, force: true });
+  removeRetry(out);
   mkdirSync(out, { recursive: true });
   const startedAt = now();
   // 후보는 B 대비 실제 변경에 과정 산출물 게시 정책을 적용한 tree다. CI가 게시 커밋에서 다시 세는 행과 같다.

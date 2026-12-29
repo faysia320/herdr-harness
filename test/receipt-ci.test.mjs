@@ -19,7 +19,7 @@ const policy = { version: 1, output: 'target/hh-verify/receipts', exempt_pr_max:
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hh-receipt-ci-')), cwd = join(dir, 'repo'), tools = join(dir, 'tools');
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  for (const file of ['bin/verify-qa-receipt.mjs', 'core/qa-receipt-policy.cjs', 'core/dev14.cjs', 'core/version-files.cjs']) {
+  for (const file of ['bin/verify-qa-receipt.mjs', 'core/qa-receipt-policy.cjs', 'core/dev14.cjs', 'core/version-files.cjs', 'core/atomic-rename.cjs']) {
     mkdirSync(dirname(join(tools, file)), { recursive: true });
     cpSync(join(root, file), join(tools, file));
   }

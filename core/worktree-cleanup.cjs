@@ -12,7 +12,7 @@ const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const artifacts = require('./artifact-policy.cjs');
-const { renameRetry } = require('./atomic-rename.cjs');
+const { renameRetry, removeScratch } = require('./atomic-rename.cjs');
 const { candidateTree } = require('./verification-receipt.cjs');
 
 const VERSION = 1;
@@ -417,7 +417,7 @@ function makePatch(s, head, paths) {
     const listed = changedPaths(s.worktree, head, tree);
     if (listed.length !== paths.length || listed.some((p) => !paths.includes(p))) fail('patch 경로가 보존할 후보 경로와 다르다.');
     return { head, tree, bytes, paths: listed };
-  } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  } finally { removeScratch(scratch); }
 }
 
 // 같은 이름의 patch는 덮어쓰지 않는다. 내용이 같으면 재사용하고 다르면 거부한다.
@@ -446,7 +446,7 @@ function samePatch(s, head, patch, paths) {
     const now = stagedTree(s.worktree, head, paths, path.join(scratch, 'now'));
     const differ = git(s.worktree, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', now, patch.tree, '--', ...paths], { env: literal() }).split('\0').filter(Boolean);
     if (differ.length) fail(`patch와 다른 변경이 있다: ${differ.join(', ')}`);
-  } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  } finally { removeScratch(scratch); }
 }
 
 // 보존을 확인한 후보 경로만 HEAD 상태로 되돌린다. 새 파일은 patch tree의 blob과 같을 때만 지운다.
