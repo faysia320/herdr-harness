@@ -114,3 +114,9 @@ test('receipt-tree-check: 임시 객체 저장소에서 다시 계산해 일치�
  assert.deepEqual(objects(),before);
  assert.deepEqual(readFileSync(join(cwd,'.git/index')),index);
 });
+
+test('후보 계산 git이 제한 시간을 넘기면 어느 명령인지와 다시 발급할 것을 알린다',t=>{
+ const {candidateTree:tree}=createRequire(import.meta.url)('../core/verification-receipt.cjs'),cwd=join(import.meta.dirname,'..');
+ process.env.HERDR_RECEIPT_GIT_TIMEOUT_MS='1'; t.after(()=>{delete process.env.HERDR_RECEIPT_GIT_TIMEOUT_MS;});
+ assert.throws(()=>tree(cwd),e=>e.code==='ETIMEDOUT'&&/^git rev-parse --git-path index이\(가\) 0\.001초 안에 끝나지 않았다/.test(e.message));
+});
