@@ -140,3 +140,47 @@ test('stage-settings: 공통 launcher로 show → set → reset을 실행하고 
   assert.equal(Object.keys(JSON.parse(readFileSync(join(done.release, 'manifest.json'), 'utf8')).files).some((f) => f.includes('stage-settings.json')), false);
   assert.ok(existsSync(join(done.release, 'core/stage-settings.cjs')));
 });
+
+test('공통 QA 시작 조건: 네 저장소 형식에서 겹침·차례를 가르고 next --go도 QA를 하나씩만 띄운다', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'herdr-qa-gate-')), remote = join(dir, 'remote.git'), cwd = join(dir, 'repo');
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (...args) => { const r = run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...args]); assert.equal(r.code, 0, r.stderr); return r.stdout.trim(); };
+  run('git', ['init', '-q', '--bare', remote]); run('git', ['init', '-q', '-b', 'main', cwd]);
+  const commit = (name, text) => { writeFileSync(join(cwd, name), text); git('add', '-A'); git('commit', '-q', '-m', name); return git('rev-parse', 'HEAD'); };
+  const base = commit('a.txt', '1');
+  git('remote', 'add', 'origin', remote); git('branch', 'develop'); commit('hit.txt', '1'); git('push', '-q', 'origin', 'main', 'develop');
+  const file = join(dir, 'harness-binding.json'), ledger = join(dir, 'ledger.json'), config = join(dir, 'config.json'), script = join(dir, 'adapter.mjs'), log = join(dir, 'calls');
+  // dispatch는 실행 중으로, requalify는 구현 대기로 대장을 바꾸는 최소 adapter다.
+  writeFileSync(script, `import {readFileSync,writeFileSync,appendFileSync} from 'node:fs'; const [,,c,id,s]=process.argv; appendFileSync(${JSON.stringify(log)},[c,id,s].filter(Boolean).join(' ')+'\\n');
+const f=${JSON.stringify(ledger)},l=JSON.parse(readFileSync(f)),t=l.tasks[id]; if(c==='dispatch'){t.current={stage:t.pending,run:0};t.pending=null}else if(c==='requalify'){t.pending='implement'} writeFileSync(f,JSON.stringify(l)); console.log('{}');`);
+  const built = build();
+  writeFileSync(file, JSON.stringify({ version: 1, release: built.release, manifestHash: built.manifestHash, project: 'fixture', command: [process.execPath, script], cwd, adapterConfig: config }));
+  const task = (id, over) => ({ id, state: 'QA', pending: 'qa', current: null, awaiting: null, runs: [], priority: 0, base, x_flow: { version: 2, phase: 'work' }, candidate: { paths: [{ path: 'free.txt', status: 'M' }] }, ...over });
+  const env = { ...process.env, HERDR_HEAVY_DIR: join(dir, 'heavy'), HERDR_PREPARATION_DIR: join(dir, 'prep') };
+  const go = (tasks, settings, args, extra = {}) => {
+    writeFileSync(ledger, JSON.stringify({ tasks: Object.fromEntries(tasks.map(v => [v.id, v])) })); writeFileSync(config, JSON.stringify(settings)); writeFileSync(log, '');
+    const r = run(process.execPath, [join(built.release, 'bin/harness.mjs'), '--binding', file, ...args], { env: { ...env, ...extra } });
+    return { ...r, calls: readFileSync(log, 'utf8').trim() };
+  };
+  const on = { qa_start: { requalify: true } }, one = ['dispatch', 'T-1', 'qa'];
+  assert.equal(go([task('T-1')], on, one).calls, 'dispatch T-1 qa');
+  const shapes = [
+    ['SW·VDP', { candidate: { x_base: base, paths: [{ path: 'hit.txt', status: 'M' }] } }, on],
+    ['VP', { candidate: { paths: ['hit.txt'] }, x_vp_candidate: { base, entries: [{ path: 'hit.txt', status: 'M' }] } }, on],
+  ];
+  for (const [name, over, settings] of shapes) {
+    const r = go([task('T-1', over)], settings, one);
+    assert.deepEqual([r.code, r.calls], [2, 'requalify T-1 --evidence'], name); assert.match(r.stderr, /QA 재구현 전환: .*hit\.txt/);
+  }
+  // 되돌리기를 선언하지 않은 저장소는 경고만 하고, ket은 하위 폴더 경로와 develop으로 판정한다.
+  const warned = go([task('T-1', shapes[0][1])], {}, one); assert.deepEqual([warned.code, warned.calls], [0, 'dispatch T-1 qa']); assert.match(warned.stderr, /경고: .*hit\.txt/);
+  assert.equal(go([task('T-1', shapes[0][1])], { ...on, project: { base: 'develop' } }, one).calls, 'dispatch T-1 qa');
+  assert.equal(go([task('T-1', shapes[0][1])], { ...on, project: { subdir: 'sub' } }, one).calls, 'dispatch T-1 qa');
+  const busy = task('T-2', { pending: null, current: { stage: 'qa', run: 0 } });
+  const wait = go([task('T-1'), busy], on, one); assert.deepEqual([wait.code, wait.calls], [2, '']); assert.match(wait.stderr, /QA 차례 대기: 실행 중인 QA: T-2/);
+  assert.equal(go([task('T-1'), busy], on, one, { HERDR_QA_GATE: 'off' }).calls, 'dispatch T-1 qa');
+  assert.equal(go([task('T-1', { state: 'READY_TO_IMPLEMENT', pending: 'implement' }), busy], on, ['dispatch', 'T-1', 'implement']).calls, 'dispatch T-1 implement');
+  const next = go([task('T-1'), task('T-2', { priority: 5 }), task('T-3', { state: 'QUEUED', pending: 'research' })], on, ['next', '--go']);
+  assert.equal(next.code, 0, next.stderr); assert.equal(next.calls, 'dispatch T-2 qa\ndispatch T-3 research');
+  assert.deepEqual(JSON.parse(next.stdout).waiting.map(w => w.id), ['T-1']);
+});

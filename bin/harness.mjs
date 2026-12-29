@@ -6,6 +6,7 @@ import { needsPreparation, preparationStatus, withPreparation } from '../core/pr
 import { tryRecordMetric } from '../core/metrics.mjs';
 const require = createRequire(import.meta.url);
 const { binding } = require('../adapters/runtime.cjs');
+const { qaGate, nextPlan } = require('../core/qa-gate.cjs');
 const controller = new AbortController(), stop = () => controller.abort();
 const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM'];
 for (const signal of signals) process.on(signal, stop);
@@ -40,11 +41,37 @@ try {
     if (publisher && (args.length !== 2 || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(args[1])))
       throw new Error('사용법: publisher-command <업무 ID>');
     const adapterArgs = publisher ? ['show', args[1]] : args;
-    const execute = () => {
+    const execute = async () => {
       if (JSON.stringify(binding(file)) !== JSON.stringify(b)) throw new Error('준비 대기 중 연결 설정이 바뀌었다. 새 binding의 launcher로 다시 실행한다.');
       // 순서 대기에는 실행 한도를 소비하지 않는다. 조회·결정 명령은 준비 슬롯을 잡지 않는다.
       const env = { ...process.env, HERDR_HARNESS_ENTRY_BINDING: resolve(file), HERDR_HARNESS_ENTRY_PID: String(process.pid) };
-      return runTree(b.command[0], [...b.command.slice(1), ...adapterArgs], { cwd: b.cwd, env, timeout: b.timeout ?? 600000, signal: controller.signal });
+      const call = (list) => runTree(b.command[0], [...b.command.slice(1), ...list], { cwd: b.cwd, env, timeout: b.timeout ?? 600000, signal: controller.signal });
+      // HERDR_QA_GATE=off는 점검 자체가 잘못됐을 때 Lead가 한 번 우회하는 비상구다.
+      if (process.env.HERDR_QA_GATE === 'off') return call(adapterArgs);
+      // QA 위임은 main 겹침과 검사 차례를 먼저 본다. 준비 슬롯 안이라 두 감시기가 동시에 QA를 띄우지 못한다.
+      const dispatch = async (list) => {
+        const [, id, stage] = list;
+        if (!id || (stage && !stage.startsWith('-') && stage !== 'qa')) return call(list);
+        const gate = qaGate(b, resolve(file), id);
+        if (gate.action === 'wait') return { code: 2, stdout: '', stderr: `QA 차례 대기: ${gate.reason}\n` };
+        if (gate.action === 'requalify') {
+          const r = await call(['requalify', gate.id, '--evidence', gate.reason]);
+          return r.code === 0 ? { code: 2, stdout: '', stderr: `QA 재구현 전환: ${gate.reason}. 최신 기준 브랜치를 반영하는 구현부터 다시 한다.\n` } : r;
+        }
+        const r = await call(list);
+        return gate.warn ? { ...r, stderr: `경고: QA를 띄웠지만 이미 겹쳐 결과를 쓰지 못할 수 있다: ${gate.warn}\n` + r.stderr } : r;
+      };
+      if (args[0] === 'dispatch') return dispatch(args);
+      const plan = args[0] === 'next' && args.includes('--go') ? nextPlan(resolve(file)) : null;
+      if (!plan) return call(adapterArgs);
+      // QA 대기 업무가 있으면 한 건씩 위임해 QA가 둘 이상 함께 시작하지 않게 한다. 상한·의존성·겹침은 adapter dispatch가 그대로 판정한다.
+      const dispatched = [], waiting = [];
+      for (const { id, stage } of plan) {
+        const r = await dispatch(b.project === 'herdr-harness' ? ['dispatch', id] : ['dispatch', id, stage]);
+        if (r.code === 0) dispatched.push({ id, stage });
+        else waiting.push({ id, stage, wait: (r.stderr || r.stdout).trim().slice(0, 500) });
+      }
+      return { code: 0, stderr: '', stdout: JSON.stringify({ dispatched, waiting, note: 'QA 대기 업무가 있어 한 건씩 위임했다. 게시 목록은 --go 없는 next로 본다.' }, null, 2) + '\n' };
     };
     let r, timing;
     try {

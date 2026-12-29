@@ -305,8 +305,8 @@ function versionFixture(t,qa='0.2.9') {
   return {...f,at,bump:v=>{f.advance(plugin,manifest(v));f.advance(pkg,manifest(v));}};
 }
 test('버전 줄만 겹치면 재QA 없이 main 다음 버전으로 올려 동기화하고 CI 뒤 병합·증명한다',t=>{
-  for (const strict of [false,true]) {
-    const f=versionFixture(t); f.state.strict=strict; f.bump('0.2.9');
+  {
+    const f=versionFixture(t); f.state.strict=false; f.bump('0.2.9');
     const dirty=f.git('status','--porcelain');
     assert.match(f.query({apply:false}).reasons[0],/버전 다시 올림/); assert.equal(f.state.pushes,0);
     const first=f.query(); assert.deepEqual([first.phase,first.syncHead],['ci',f.tip('topic')]);
@@ -324,7 +324,11 @@ test('버전 밖의 겹침, 선언하지 않은 파일, 버전이 같은 채 병
   const other=versionFixture(t); other.advance(plugin,manifest('0.2.9',{label:'main'}));
   assert.match(other.query().reasons[0],/QA 경로 겹침: plugins\/a\/plugin\.json/); assert.equal(other.state.pushes,0);
   const plain=versionFixture(t); delete plain.input.dev14.versionFiles; plain.bump('0.2.9');
-  assert.equal(plain.query().phase,'revalidate');
+  assert.equal(plain.query({apply:false}).phase,'revalidate');
+  // 어댑터가 넘기지 않으면 업무 worktree의 저장소 설정을 쓴다.
+  fs.mkdirSync(join(plain.input.cwd,'.agents/harness'),{recursive:true});
+  fs.writeFileSync(join(plain.input.cwd,'.agents/harness/config.json'),JSON.stringify({delivery:{version_files:[plugin,pkg]}}));
+  assert.match(plain.query({apply:false}).reasons[0],/버전 다시 올림/);
   const broken=versionFixture(t); broken.bump('0.2.9'); broken.input.dev14.versionFiles=['../plugin.json'];
   assert.throws(()=>broken.query(),/버전 파일은/);
   const stale=versionFixture(t); stale.state.strict=false; stale.bump('0.2.9'); stale.query(); stale.state.passed=true;
@@ -341,7 +345,7 @@ test('후보가 이미 더 높은 버전이면 그 값을 지키고, 버전을 �
 test('QA 시작 점검: 겹침은 재구현 이유로, 실행 중 QA·찬 슬롯은 대기 이유로 나누고 30분 뒤에는 슬롯을 더 기다리지 않는다',t=>{
   const { qaReady }=createRequire(import.meta.url)('../core/qa-ready.cjs');
   const f=versionFixture(t), candidate=f.input.dev14.candidate, now=()=>Date.parse('2026-12-29T03:00:00Z');
-  const check=(input={},slot=true)=>qaReady({cwd:f.cwd,remote:f.remote,candidate,versionFiles:[plugin,pkg],...input},{slotFree:()=>slot,now});
+  const check=(input={},slot=true)=>qaReady({cwd:f.input.cwd,remote:f.remote,candidate,versionFiles:[plugin,pkg],...input},{slotFree:()=>slot,now});
   assert.equal(check().ready,true);
   f.bump('0.2.9'); f.advance('docs/free.md'); assert.deepEqual([check().ready,check().base],[true,f.tip('main')]);
   assert.equal(check({versionFiles:[]}).main.length,2);

@@ -50,10 +50,11 @@ test('대장 잠금 충돌은 수집·위임 모두 다음 주기에 다시 시�
 test('QA 차례 대기 거부는 다음 주기에 다시 위임하고, 다른 시작 조건 거부는 바로 멈춘다', async () => {
   const next = task({ state: 'QA', pending: 'qa' }), qa = ['dispatch', 'T-1', 'qa'];
   const turn = await run([
-    [show, ok(next)], [decisions, ok([])], [qa, err(2, 'swh: QA 차례 대기: 실행 중인 QA: T-2')], [show, ok(next)],
-    [decisions, ok([])], [qa, ok({})], [show, ok(task({ state: 'DONE' }))],
+    [show, ok(next)], [decisions, ok([])], [qa, err(2, 'QA 차례 대기: 실행 중인 QA: T-2')], [show, ok(next)],
+    [decisions, ok([])], [qa, err(2, 'QA 재구현 전환: a.txt')], [show, ok(task({ pending: 'implement' }))],
+    [decisions, ok([])], [['dispatch', 'T-1', 'implement'], ok({})], [show, ok(task({ state: 'DONE' }))],
   ]);
-  assert.deepEqual([turn.code, turn.result.dispatched, turn.sleeps, turn.left], [1, ['qa'], [30000], 0]);
+  assert.deepEqual([turn.code, turn.result.dispatched, turn.sleeps, turn.left], [1, ['implement'], [30000, 30000], 0]);
   const stop = await run([[show, ok(next)], [decisions, ok([])], [qa, err(2, 'swh: QA 시작 조건 미충족: 원칙 판정 없음')]]);
   assert.deepEqual([stop.code, stop.sleeps], [2, []]); assert.match(stop.result.reason, /원칙 판정 없음/);
 });
