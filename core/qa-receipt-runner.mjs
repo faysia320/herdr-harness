@@ -156,7 +156,8 @@ async function issue({ worktree, base, run, round, heavy, release, policy, hostO
   const startedAt = now();
   // 후보는 B 대비 실제 변경에 과정 산출물 게시 정책을 적용한 tree다. CI가 게시 커밋에서 다시 세는 행과 같다.
   const tree = publishTree(worktree, commit, gitEnv);
-  const binding = contract.candidateBinding(git, commit, commit, tree);
+  const binding = contract.candidateBinding(git, commit, commit, tree, policy.version_files);
+  const candidate = { digest: binding.digest, count: binding.count, ...(binding.versionless ? { versionless: binding.versionless } : {}) };
   // 영수증은 실제 실행 출력(TAP·로그 지문)이 근거이므로 heavy 통과 캐시를 조회하지 않는다. 통과는 저장해 뒤이은 같은 내용의 재실행을 줄인다.
   const ctx = { worktree, policy, run, heavy, exec, timeout, hostOs, out, tree, gitEnv,
     env: { ...Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'NODE_TEST_CONTEXT')), HERDR_HEAVY_CACHE: 'refresh' } };
@@ -202,11 +203,11 @@ async function issue({ worktree, base, run, round, heavy, release, policy, hostO
     reasons.push('검사 도중 후보가 바뀌었다. 후보를 고정한 뒤 다시 발급한다.');
   }
   const completedAt = now();
-  const summary = { status, run, round, base: commit, tree, candidate: { digest: binding.digest, count: binding.count }, startedAt, completedAt, phases, reasons };
+  const summary = { status, run, round, base: commit, tree, candidate, startedAt, completedAt, phases, reasons };
   atomicWrite(join(out, 'result.json'), JSON.stringify(summary, null, 2) + '\n');
   if (status !== 'PASS') return { ...summary, out, outputs };
   const receipt = { kind: contract.kind, version: 2, run, round, runner: runnerId, release, base: commit,
-    candidate: { digest: binding.digest, count: binding.count }, tree, startedAt, completedAt, environments, results };
+    candidate, tree, startedAt, completedAt, environments, results };
   const envelope = contract.encodeEnvelope(receipt);
   atomicWrite(join(out, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
   atomicWrite(join(out, 'envelope.txt'), envelope + '\n');

@@ -1,9 +1,10 @@
 // 독립 QA 실행 영수증 v2의 공유 계약. 발급기(core/qa-receipt-runner.mjs)와 저장소 CI(bin/verify-qa-receipt.mjs)가 같이 쓴다.
-// CI가 release 없이 실행하므로 Node 내장 모듈과 git, 같은 폴더의 dev14.cjs만 쓴다.
+// CI가 release 없이 실행하므로 Node 내장 모듈과 git, 같은 폴더의 dev14.cjs·version-files.cjs만 쓴다.
 // 서명하지 않는다. 지문은 후보와 검사 결과의 대응·누락을 확인할 뿐 발급자를 인증하지 않는다.
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { changes } = require('./dev14.cjs');
+const versions = require('./version-files.cjs');
 
 const kind = 'herdr-qa-receipt';
 const marker = kind + ':v2';
@@ -21,6 +22,7 @@ function validatePolicy(p) {
   if (p?.version !== 1) fail('version 1이 필요하다.');
   if (!relative(p.output)) fail('output은 저장소 상대 경로여야 한다.');
   if (!Number.isSafeInteger(p.exempt_pr_max) || p.exempt_pr_max < 0) fail('exempt_pr_max는 0 이상의 정수여야 한다.');
+  try { versions.files(p.version_files); } catch (error) { fail('version_files: ' + error.message); }
   const platforms = Object.entries(p.platforms ?? {});
   if (!platforms.length) fail('platforms가 비었다.');
   for (const [id, spec] of platforms) {
@@ -69,11 +71,21 @@ function requiredPairs(policy, paths, pick = rule => rule.platforms) {
 
 // 후보 지문: 영수증 기준 base와 from→tip의 raw 변경 행(경로, 양쪽 mode·blob, 상태). 이동은 삭제·추가 두 행이다.
 // QA는 from=base, CI는 from=merge-base(main, PR head)로 계산한다. 독립적인 main 변경은 후보 경로의 행을 바꾸지 않는다.
-function candidateBinding(git, base, from, tip) {
+// versionFiles(정책 version_files)를 후보가 고쳤으면 version 값을 뺀 보조 지문 versionless도 낸다. digest는 이전과 같다.
+function candidateBinding(git, base, from, tip, versionFiles) {
   if (!oid.test(base) || !oid.test(from)) throw Error('후보 기준 커밋 SHA가 올바르지 않다.');
-  const rows = [...changes(git, from, tip)].map(([path, c]) => [path, c.raw])
+  const changed = changes(git, from, tip), declared = versions.files(versionFiles);
+  const rows = [...changed].map(([path, c]) => [path, c.raw])
     .sort((a, b) => Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])));
-  return { base, count: rows.length, digest: sha256(JSON.stringify({ kind: 'herdr-qa-candidate', version: 1, base, rows })), paths: rows.map(r => r[0]) };
+  const digest = (version, list) => sha256(JSON.stringify({ kind: 'herdr-qa-candidate', version, base, rows: list }));
+  let relaxed = false;
+  const bare = rows.map(([path, raw]) => {
+    const e = declared.has(path) ? versions.edit(git, changed.get(path)) : null;
+    if (!e) return [path, raw];
+    relaxed = true;
+    return [path, changed.get(path).mode + ' ' + versions.row(e)];
+  });
+  return { base, count: rows.length, digest: digest(1, rows), ...(relaxed ? { versionless: digest(2, bare) } : {}), paths: rows.map(r => r[0]) };
 }
 
 // node --test TAP 출력 끝의 요약. 요약이 끝에 없으면(잘림·중단) null이다.
@@ -148,9 +160,11 @@ function verifyPullRequest({ git, event, policy, main }) {
   try { git('merge-base', '--is-ancestor', receipt.base, pr.head.sha); } catch { return fail('영수증 기준 커밋이 PR head의 조상이 아니다: ' + receipt.base); }
   const mainCommit = main ? git('rev-parse', '--verify', main + '^{commit}') : defaultMain(git, pr);
   const from = git('merge-base', mainCommit, pr.head.sha);
-  const binding = candidateBinding(git, receipt.base, from, pr.head.sha);
+  const binding = candidateBinding(git, receipt.base, from, pr.head.sha, policy.version_files);
   const reasons = [];
-  if (binding.digest !== receipt.candidate.digest || binding.count !== receipt.candidate.count)
+  // 병합 직전에 버전만 다시 올린 head는 보조 지문으로 같은 후보임을 확인한다.
+  const same = binding.digest === receipt.candidate.digest || (binding.versionless !== undefined && binding.versionless === receipt.candidate.versionless);
+  if (!same || binding.count !== receipt.candidate.count)
     reasons.push(`후보 지문 불일치(영수증 ${receipt.candidate.count}개 경로, PR ${binding.count}개 경로). PR 변경이 QA 뒤에 바뀌었거나 main이 후보 경로를 바꿨다. 같은 runner로 다시 발급한다.`);
   reasons.push(...verifyResults(receipt, policy, binding.paths));
   return { ...result, status: reasons.length ? 'fail' : 'pass', reasons, run: receipt.run ?? null, round: receipt.round ?? null,

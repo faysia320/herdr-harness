@@ -1,5 +1,5 @@
 // 저장소 PR CI의 QA 실행 영수증 검증. 체크아웃의 정책 파일·Git 객체와 GitHub 이벤트 payload만 읽는다.
-// release·네트워크·Docker·전체 시험이 필요 없다. 다른 저장소는 이 파일과 core/qa-receipt-policy.cjs·core/dev14.cjs를 함께 복사한다.
+// release·네트워크·Docker·전체 시험이 필요 없다. 다른 저장소는 이 파일과 core/qa-receipt-policy.cjs·core/dev14.cjs·core/version-files.cjs를 함께 복사한다.
 // 사용법: node bin/verify-qa-receipt.mjs [--event <PR 이벤트 JSON>] [--policy policy/qa-receipt.json] [--main <main 커밋>] [--cwd <checkout>]
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';

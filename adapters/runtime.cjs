@@ -102,7 +102,7 @@ function workflow(file, input) {
   }
   // options는 새 계획 형식 문구(scopes)와 해소 결정(decisions)을 켜는 명시 입력이다. 이전 release는 무시하므로 features로 먼저 확인한다.
   if (input.action === 'instructions') return api.instructions(input.flow, input.stage, input.candidate, input.options);
-  if (input.action === 'features') return { planScopeVersion: api.planScopeVersion ?? null };
+  if (input.action === 'features') return { planScopeVersion: api.planScopeVersion ?? null, qaReadyVersion: 1, versionFilesVersion: 1 };
   if (['freeze', 'remaining', 'pr-remaining'].includes(input.action)) {
     if (api.planScopeVersion !== 1) throw new Error('고정 release가 검증 계획 실행 위치 분류를 지원하지 않는다.');
     if (input.action === 'freeze') return api.freezePlan(input.plan, input.options);
@@ -117,6 +117,8 @@ function workflow(file, input) {
     if (!api.receiptTreeCheck) throw new Error('고정 release가 영수증 tree 검사를 지원하지 않는다. 새 release를 설치한 뒤 재시도한다.');
     return api.receiptTreeCheck({ worktree: input.worktree, base: input.base, tree: input.tree });
   }
+  // QA 위임 직전 점검. 후보가 최신 main과 겹치는지, 공용 검사 차례가 비었는지 돌려준다. 대장·작업 파일을 바꾸지 않는다.
+  if (input.action === 'qa-ready') return require(path.join(b.release, 'core/qa-ready.cjs')).qaReady(input);
   if (input.action === 'delivery') return require(path.join(b.release, 'core/delivery.cjs')).deliver(input);
   // 사용자 승인 병합 종결. PR·원격 main 조회는 binding의 저장소(cwd)에서 release가 직접 한다. 호출자는 Lead 잠금 안에서
   // 돌려받은 task·event를 저장하고 worktree 정리를 부른다. pr을 생략하면 연결된 PR을 쓰고 브랜치 대조를 면제하지 않는다.

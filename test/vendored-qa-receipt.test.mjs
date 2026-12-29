@@ -49,7 +49,7 @@ function repo(t, policy, { vendor = false } = {}) {
 test('사본 목록: 발급기·검증기와 그 의존이 모두 들어 있고 서로 상대 import만 쓴다', () => {
   const { files } = JSON.parse(readFileSync(join(root, 'policy/qa-receipt-files.json'), 'utf8'));
   for (const file of ['bin/qa-receipt.mjs', 'bin/verify-qa-receipt.mjs', 'bin/heavy.mjs', 'core/qa-receipt-runner.mjs', 'core/qa-receipt-policy.cjs',
-    'core/process.js', 'core/verification-receipt.cjs', 'core/dev14.cjs', 'package.json']) assert.ok(files.includes(file), file);
+    'core/process.js', 'core/verification-receipt.cjs', 'core/dev14.cjs', 'core/version-files.cjs', 'package.json']) assert.ok(files.includes(file), file);
   // 목록 파일이 상대 경로로 부르는 파일은 모두 목록에 있다.
   for (const file of files.filter(f => /\.(mjs|cjs|js)$/.test(f))) {
     const text = readFileSync(join(root, file), 'utf8');

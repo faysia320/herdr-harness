@@ -17,7 +17,7 @@ import { atomic } from '../.agents/harness/ledger.mjs';
 const frozenRelease = process.env.HH_TEST_PINNED_RELEASE;
 const built = frozenRelease ? { release: frozenRelease, manifestHash: frozenRelease.split(/[\\/]/).at(-1) } : build();
 const prefix = ['.agents/harness', 'adapters/runtime.cjs', '.gitignore', 'package.json', 'bin/harness.mjs',
-  'core/process.js', 'core/preparation.mjs', 'core/metrics.mjs', 'core/dev14.cjs'];
+  'core/process.js', 'core/preparation.mjs', 'core/metrics.mjs', 'core/dev14.cjs', 'core/version-files.cjs'];
 // 검증 계획 실행 위치 분류·해소 결정 주입 표지. HH_TEST_PINNED_RELEASE가 이전 release면 기존 계획 형식으로 분기한다.
 const scopedRelease = createRequire(import.meta.url)(join(built.release, 'core/workflow.cjs')).planScopeVersion === 1;
 // QA 보고서 limitations(남는 한계)를 남은 검증에 싣는 release인지. 이전 release는 계획 항목만 돌려준다.

@@ -1,10 +1,10 @@
 // PR의 실시간 상태를 직접 읽는다. 호출자가 전달한 CI 성공이나 병합 결과는 믿지 않는다.
 const { spawnSync } = require('node:child_process');
 const { mergeGate, missingRemaining } = require('./workflow.cjs');
-const { verifyPublication, syncHistory, candidateInTree, checksAtHead } = require('./dev14.cjs');
-function execute(cwd, cmd, args, allowFailure = false) {
+const { verifyPublication, syncHistory, mergedTree, candidateInTree, checksAtHead } = require('./dev14.cjs');
+function execute(cwd, cmd, args, allowFailure = false, { env } = {}) {
   const blob = cmd === 'git' && args[0] === 'cat-file' && args[1] === 'blob';
-  const r = spawnSync(cmd, args, { cwd, encoding: blob ? 'buffer' : 'utf8', windowsHide: true, timeout: 30000, maxBuffer: blob ? 64 << 20 : 4 << 20 });
+  const r = spawnSync(cmd, args, { cwd, env, encoding: blob ? 'buffer' : 'utf8', windowsHide: true, timeout: 30000, maxBuffer: blob ? 64 << 20 : 4 << 20 });
   if (r.error || (r.status !== 0 && !allowFailure)) throw new Error(`${cmd} 실행 실패: ${r.error?.message ?? r.stderr}`);
   if (blob) return { code: r.status, bytes: r.stdout };
   return { code: r.status, text: r.stdout?.includes('\0') ? r.stdout : r.stdout?.trim() ?? '' };
@@ -68,6 +68,7 @@ function deliver(input, exec = execute) {
     if (result.code!==0) throw Error('Git 조회 실패: ' + args[0]);
     return result.text;
   };
+  const plumb = (args, { allow = false, env } = {}) => exec(cwd, 'git', args, allow, { env });
   const gh = (...args) => exec(cwd, 'gh', args).text;
   const repo = JSON.parse(gh('repo','view','--json','nameWithOwner')).nameWithOwner;
   const urls = git('remote','get-url','--push','--all','origin').split(/\r?\n/);
@@ -119,7 +120,7 @@ function deliver(input, exec = execute) {
       const computed=exec(cwd,'git',['merge-tree','--write-tree',base,p.headRefOid],true);
       if (![0,1].includes(computed.code)) throw Error('예상 병합 tree 조회 실패');
       const exactTree=computed.code===0 && computed.text===tree;
-      const {reasons}=syncHistory(git,publication,p.headRefOid,base);
+      const {reasons}=syncHistory(git,publication,p.headRefOid,base,plumb);
       const required=getChecks();
       const passed=checksAtHead(gh,repo,p.headRefOid,required,policy.configured);
       const drifted=base!==publication.original.base || p.headRefOid!==publication.original.head;
@@ -164,23 +165,24 @@ function deliver(input, exec = execute) {
     // GitHub은 base 브랜치가 움직여도 열린 PR의 base SHA를 갱신하지 않을 수 있고, 같은 base 재지정으로도 다시 계산되지 않는다.
     // strict-off에서는 head push가 없어 영영 갱신되지 않으므로 기다리지 않는다. 기준 base는 방금 ls-remote로 읽은 main이며,
     // 병합 직전 main 재조회, --match-head-commit, 사후 squash 부모·tree·후보 대조가 실제 병합 대상을 증명한다.
-    const history=syncHistory(git,publication,pr.headRefOid,main);
+    const history=syncHistory(git,publication,pr.headRefOid,main,plumb);
     if (history.reasons.length) return {phase:'revalidate',reasons:history.reasons};
     if (!history.heads.has(git('rev-parse','HEAD'))) throw new Error('로컬 HEAD는 검증된 게시·동기화 계보에 없다.');
-    const merge=exec(cwd,'git',['merge-tree','--write-tree',main,pr.headRefOid],true);
+    const merge=mergedTree(git,plumb,publication,main,pr.headRefOid);
     if (merge.code===1) return {phase:'revalidate',reasons:['main·PR 병합 충돌']};
-    if (merge.code!==0 || !/^[a-f0-9]{40}$/.test(merge.text)) throw new Error('예상 병합 tree 조회 실패');
-    if (!candidateInTree(git,publication,main,merge.text)) return {phase:'revalidate',reasons:['동기화 결과가 QA 후보 경로·모드와 다르다.']};
+    if (merge.code!==0 || !/^[a-f0-9]{40}$/.test(merge.tree)) throw new Error('예상 병합 tree 조회 실패');
+    if (!candidateInTree(git,publication,main,merge.tree)) return {phase:'revalidate',reasons:['동기화 결과가 QA 후보 경로·모드와 다르다.']};
     // strict-off이면 서버가 최신 main 포함을 요구하지 않으므로 동기화 커밋 없이 현재 head를 병합한다.
-    if (!loose && git('merge-base',main,pr.headRefOid)!==main) {
+    // 버전을 다시 올려야 하면 strict 여부와 관계없이 올린 값을 담은 동기화 커밋을 먼저 올리고 새 head의 CI를 기다린다.
+    if (merge.bumped || !loose && git('merge-base',main,pr.headRefOid)!==main) {
       const pending={phase:'ci',ready:false,pr:pr.number,head:pr.headRefOid,base:main};
-      if (!apply) return {...pending,reasons:['DEV-14 동기화 가능']};
+      if (!apply) return {...pending,reasons:[merge.bumped ? 'DEV-14 동기화 가능 · 버전 다시 올림' : 'DEV-14 동기화 가능']};
       const fresh=view();
       if (!samePR(fresh) || fresh.state!=='OPEN' || fresh.isDraft || fresh.headRefOid!==pr.headRefOid ||
           git('ls-remote',urls[0],`refs/heads/${branch}`).split(/\s/)[0]!==pr.headRefOid ||
           git('ls-remote',urls[0],'refs/heads/main').split(/\s/)[0]!==main) return {...pending,reasons:['동기화 직전 ref 이동 · 다시 조회']};
       // Both parents are pinned. A later main tip cannot silently enter this commit.
-      const sync=git('commit-tree',merge.text,'-p',pr.headRefOid,'-p',main,'-m',`Sync main for PR #${number} (DEV-14)`);
+      const sync=git('commit-tree',merge.tree,'-p',pr.headRefOid,'-p',main,'-m',`Sync main for PR #${number} (DEV-14)`);
       if (!/^[a-f0-9]{40}$/.test(sync)) throw new Error('동기화 커밋 생성 실패');
       const push=exec(cwd,'git',['push','--no-follow-tags',urls[0],`${sync}:refs/heads/${branch}`],true);
       const remote=git('ls-remote',urls[0],`refs/heads/${branch}`).split(/\s/)[0];
@@ -188,7 +190,7 @@ function deliver(input, exec = execute) {
       if (remote!==pr.headRefOid) return {...pending,reasons:['동기화 중 원격 head 변경 · 다시 조회']};
       return {phase:'blocked',reasons:[push.code===0?'동기화 push 미확인':'동기화 push 거부']};
     }
-    effectiveFlow={...flow,delivery:{...flow.delivery,head:pr.headRefOid,base:main,tree:merge.text}};
+    effectiveFlow={...flow,delivery:{...flow.delivery,head:pr.headRefOid,base:main,tree:merge.tree}};
   } else if (main!==flow.delivery.base || main!==pr.baseRefOid) return { phase:'revalidate', reasons:['main 이동: 동기화·영향 검증 후 게시 근거 갱신'] };
   if (!loose) git('merge-base','--is-ancestor',main,pr.headRefOid);
   const tree=git('merge-tree','--write-tree',main,pr.headRefOid).split(/\r?\n/)[0];
