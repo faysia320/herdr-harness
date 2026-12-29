@@ -83,7 +83,7 @@ test('receipt-tree-check: 임시 객체 저장소에서 다시 계산해 일치�
  const temp=mkdtempSync(join(tmpdir(),'herdr-receipt-check-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
  // 이 시험에 필요한 모듈만 담은 고정 release와 binding.
  const release=join(temp,'release'),files={};mkdirSync(join(release,'core'),{recursive:true});mkdirSync(join(release,'policy'));
- for(const f of ['core/verification-receipt.cjs','core/qa-receipt-policy.cjs','core/dev14.cjs','core/artifact-policy.cjs','core/atomic-rename.cjs','policy/artifacts.json']){const raw=readFileSync(new URL('../'+f,import.meta.url));writeFileSync(join(release,f),raw);files[f]=hash(raw);}
+ for(const f of ['core/verification-receipt.cjs','core/qa-receipt-policy.cjs','core/dev14.cjs','core/version-files.cjs','core/artifact-policy.cjs','core/atomic-rename.cjs','policy/artifacts.json']){const raw=readFileSync(new URL('../'+f,import.meta.url));writeFileSync(join(release,f),raw);files[f]=hash(raw);}
  // workflow 진입점이 먼저 읽는 core/workflow.cjs는 이 동작에 쓰지 않으므로 빈 모듈로 둔다.
  writeFileSync(join(release,'core/workflow.cjs'),'module.exports={};\n');files['core/workflow.cjs']=hash('module.exports={};\n');
  const manifest=JSON.stringify({format:1,files});writeFileSync(join(release,'manifest.json'),manifest);

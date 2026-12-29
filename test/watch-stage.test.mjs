@@ -47,6 +47,17 @@ test('대장 잠금 충돌은 수집·위임 모두 다음 주기에 다시 시�
   assert.deepEqual([r.code, r.result.state, r.sleeps, r.left], [1, 'DONE', [30000, 30000], 0]);
 });
 
+test('QA 차례 대기 거부는 다음 주기에 다시 위임하고, 다른 시작 조건 거부는 바로 멈춘다', async () => {
+  const next = task({ state: 'QA', pending: 'qa' }), qa = ['dispatch', 'T-1', 'qa'];
+  const turn = await run([
+    [show, ok(next)], [decisions, ok([])], [qa, err(2, 'swh: QA 차례 대기: 실행 중인 QA: T-2')], [show, ok(next)],
+    [decisions, ok([])], [qa, ok({})], [show, ok(task({ state: 'DONE' }))],
+  ]);
+  assert.deepEqual([turn.code, turn.result.dispatched, turn.sleeps, turn.left], [1, ['qa'], [30000], 0]);
+  const stop = await run([[show, ok(next)], [decisions, ok([])], [qa, err(2, 'swh: QA 시작 조건 미충족: 원칙 판정 없음')]]);
+  assert.deepEqual([stop.code, stop.sleeps], [2, []]); assert.match(stop.result.reason, /원칙 판정 없음/);
+});
+
 // SW·VDP는 경로(공백·괄호 포함 가능)를 괄호에 넣고 exit 2, VP는 HarnessError로 exit 1 또는 2를 낸다.
 const LOCKS = [
   ['SW', err(2, 'swh: 작업 대장 잠금(E:/SW (test)/ledger.lock)을 얻지 못했다.')],

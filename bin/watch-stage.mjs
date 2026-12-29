@@ -13,6 +13,8 @@ const WAITING = /아직 (?:실행|작업) 중/;
 // 감시기 여러 개가 같은 대장을 쓰면 잠금이 겹친다. 아무것도 바뀌지 않았으므로 다음 주기에 다시 시도한다.
 // HH «대장 잠금이 사용 중», SW·VDP «작업 대장 잠금(<경로>)을 얻지 못했다», VP «대장 락을 얻지 못했습니다».
 const BUSY = /대장 잠금이 사용 중|작업 대장 잠금\(.*\)을 얻지 못했다|대장 락을 얻지 못했습니다/;
+// 어댑터가 QA 시작 조건 중 차례만 남았다고 거부한 경우다. 다른 QA·검사가 끝나면 풀리므로 다음 주기에 다시 위임한다.
+const TURN = /QA 차례 대기/;
 const json = text => { try { return JSON.parse(text); } catch { return undefined; } };
 
 // 반환 {code, result}. code 1은 Lead·사용자 판단이 필요한 정지 또는 대기 상한, 2는 CLI 오류·예상 밖 응답이다.
@@ -81,6 +83,13 @@ export async function watch({ id, hh, cli, sleep, now, deadline, interval = 3000
     const g = cli(hh ? ['dispatch', id] : ['dispatch', id, t.pending]);
     if (g.code !== 0 && BUSY.test(g.stdout + g.stderr)) {
       log({ id, waiting: 'ledger-lock', pending: t.pending });
+      await sleep(interval);
+      if (skip()) return skip();
+      show();
+      continue;
+    }
+    if (g.code !== 0 && t.pending === 'qa' && TURN.test(g.stdout + g.stderr)) {
+      log({ id, waiting: 'qa-turn', pending: t.pending });
       await sleep(interval);
       if (skip()) return skip();
       show();

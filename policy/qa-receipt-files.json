@@ -12,6 +12,7 @@
     "core/process.js",
     "core/verification-receipt.cjs",
     "core/dev14.cjs",
+    "core/version-files.cjs",
     "core/artifact-policy.cjs",
     "core/heavy-slots.mjs",
     "core/heavy-cache.mjs",

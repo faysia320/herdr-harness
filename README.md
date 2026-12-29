@@ -59,6 +59,8 @@ Python 어댑터는 `node <release>/core/direct-publish.cjs`에 stdin JSON `{tas
 저장소 어댑터는 검증된 binding release의 `core/delivery.cjs`에서 `dev14Version === 1`을 확인한 뒤 기존 `workflow(binding, {action:'delivery', ...})`에 `dev14: {candidate: task.candidate, mergeAuthorized}`를 추가한다. 이전 release는 이 옵션을 무시하므로 버전 확인에 실패하면 DEV-14 호출을 중단한다. `mergeAuthorized`는 Lead가 해당 업무의 사용자 권한과 미해소 결정을 확인한 결과다. PR까지만 허용된 업무에는 쓰기 권한을 주지 않는다. 이전 어댑터가 보내는 `sensitivePaths`는 무시한다(HH-016). `dev14`를 보내지 않는 어댑터는 기존 고정 head/base 검사를 사용한다.
 
 - 최초 게시 head·base·tree, QA 보고서의 후보 지문, 해당 경로의 Git 모드·삭제 여부·바이트 SHA-256을 대조한다. main이 이동하면 재QA(`revalidate`)는 (a) QA 후보 경로와 main 변경 경로가 같거나 상하위 경로로 겹칠 때, (b) main·PR 병합이 충돌할 때, (c) 예상 병합 결과가 QA 후보의 경로·모드·내용과 다를 때, 그리고 설명되지 않는 PR 커밋이 있을 때만 한다. lockfile·CI·설정·계약 같은 경로 종류만으로는 재QA하지 않는다. 겹치지 않으면 `ci`에 머물러 동기화·병합한다.
+- **버전 파일**: 어댑터가 `dev14.versionFiles`(저장소 상대 JSON 파일 목록)를 넘기면, main이 그 파일의 최상위 `version` 한 줄만 올린 경우를 겹침으로 보지 않는다. 병합 직전에 후보가 올린 버전이 main보다 높지 않으면 main의 patch + 1로, 후보가 버전을 올리지 않았으면 main 값으로 맞춘 동기화 커밋을 만들고 새 head의 필수 CI를 기다린다. strict-off 저장소도 이때는 동기화 커밋을 올린다. `version` 밖의 내용을 main이 바꿨거나 파일을 추가·삭제했으면 그대로 재QA한다. 두 칸 들여쓴 `x.y.z` 줄이 하나이고 최상위 `version`과 같은 파일만 대상이다. 올린 버전으로 제품 시험을 다시 돌리지는 않는다. PR CI가 영수증을 검사하는 저장소는 같은 목록을 영수증 정책 `version_files`에도 적는다. 지원 여부는 `workflow(binding, {action:'features'}).versionFilesVersion === 1`로 확인한다.
+- **QA 시작 점검**: 어댑터는 QA를 위임하기 직전에 `workflow(binding, {action:'qa-ready', cwd, candidate, versionFiles, running, since})`를 부른다. `main`은 최신 main과 겹치는 경로로, 하나라도 있으면 QA 대신 최신 main을 반영하는 재구현으로 보낸다. `wait`는 이 저장소의 다른 QA(`running`)나 가득 찬 공용 heavy 슬롯처럼 기다리면 풀리는 이유다. `since`(QA 대기 시작)부터 30분이 지나면 슬롯은 더 기다리지 않는다. 어댑터가 `QA 차례 대기: …`로 거부하면 `watch-stage`가 다음 주기에 다시 위임하고, 다른 거부는 Lead에게 돌린다. 원칙 판정처럼 저장소마다 다른 조건은 어댑터가 확인한다. 점검 뒤 QA 중에 main이 움직이는 경우는 막지 않는다. 지원 여부는 `qaReadyVersion === 1`로 확인한다.
 - `revalidate` 뒤 재구현은 최신 main을 업무 브랜치에 병합하고 기준(`task.base`)을 그 main으로 옮긴다. 어댑터는 `delivery-blocked`(`blocked_delivery.phase: revalidate`) 업무를 재구현·재조사로 재개할 때 `x_flow.recovery.revalidate: true`를 기록하고 구현 DONE 수집까지 잇는다(다른 재개에는 켜지 않는다). 공통 구현 지시서가 병합을 안내한다. 구현 수집은 후보 검사 전에 `workflow(binding, {action:'merged-base', task})`를 부른다. `task.worktree`의 HEAD에 병합된 가장 새 `origin/main`을 `{from, to}`로, 이동이 없으면 null을 돌려준다. 새 기준으로 후보·수정 예정 경로 검사를 통과한 DONE에서만 `task.base`·후보를 저장하고 표지를 지우며 `{from, to}`를 history·event에 남긴다. 이전 release는 이 동작을 거부하므로 `core/workflow.cjs`의 `mergedBase`를 먼저 확인한다.
 - 조건을 충족하면 `apply`에서만 확인한 PR head와 main을 부모로 하는 동기화 커밋을 만들어 PR 브랜치에 일반 push한다. 업무 checkout과 최초 게시 근거는 보존한다. 이 호출은 `phase: ci`로 끝난다. 이후 호출은 각 동기화 커밋의 부모와 전체 tree를 다시 확인한다. 최종 head의 필수 CI·리뷰·서버 보호 규칙을 충족할 때만 그 head를 지정해 squash한다.
 - strict up-to-date가 꺼진 규칙(예: VDP ruleset)은 보호 규칙 조회가 성공하고 필수 검사 이름이 있을 때만 허용한다. 이때는 동기화 커밋을 만들지 않고, 위 겹침·충돌·병합 결과 대조와 확인한 head의 필수 CI·리뷰를 통과하면 병합 직전 PR head·원격 main을 다시 조회해 같을 때만 `gh pr merge --squash --match-head-commit <확인한 head>`를 한 번 호출한다. 다르면 병합하지 않고 `ci`로 돌아간다. 사후 증명은 실제 squash 부모 기준의 겹침·예상 tree·후보 일치를 대조하고 head의 main 포함은 요구하지 않는다. 보호 규칙 조회에 실패하면 strict 여부를 모르는 것으로 보고 막는다. strict up-to-date를 요구하는 규칙(ruleset `strict_required_status_checks_policy: true` 또는 classic `strict: true`)이 있는데 ruleset 상세 조회가 실패(403 등)하거나 우회 주체·관리자 미포함·비활성으로 확정되지 않으면 strict-off가 아니라 «보호 근거 미확정»으로 보고 병합 호출 없이 `blocked`, 사후 증명은 `proof-blocked`로 둔다.
@@ -410,7 +412,7 @@ CI는 최소 필수 검사만 한다. 전체 시험은 개발·독립 QA 단계�
 
 | 구성 | 파일 | 실행하는 곳 |
 |---|---|---|
-| 공유 계약(후보 지문·정책·PR 본문 봉투·PR 판정) | `core/qa-receipt-policy.cjs`(`core/dev14.cjs`의 `changes`를 쓴다) | 발급기·CI |
+| 공유 계약(후보 지문·정책·PR 본문 봉투·PR 판정) | `core/qa-receipt-policy.cjs`(`core/dev14.cjs`의 `changes`와 `core/version-files.cjs`를 쓴다) | 발급기·CI |
 | 발급기 | `core/qa-receipt-runner.mjs`, `bin/qa-receipt.mjs` | 독립 QA·로컬 |
 | CI 검증기 | `bin/verify-qa-receipt.mjs` | 저장소 CI(release 없음) |
 | 저장소 정책 | 저장소별 파일(`policy/qa-receipt.json`은 형식 예·fixture. HH는 사용 안 함) | 저장소별 |
@@ -434,6 +436,7 @@ CI는 최소 필수 검사만 한다. 전체 시험은 개발·독립 QA 단계�
 - `anyPlatform`(선택): 생략·`false`면 규칙의 `platforms` 모두(AND)에서 `checks`가 통과해야 한다. `true`면 나열한 플랫폼 중 하나(OR)에서 그 규칙의 `checks` 전부가 통과하면 된다. 검사를 여러 OS에 나눠 통과한 것은 인정하지 않는다. 기존 정책·영수증은 그대로 유효하다.
 - `output`: 발급 결과를 둘 Git 무시 경로. 무시되지 않으면 발급을 거부한다(추적·미무시 경로에 쓰면 후보 지문이 바뀐다).
 - `exempt_pr_max`: 도입 시점에 열려 있던 PR까지의 마지막 PR 번호. 이 번호 이하 PR은 영수증 검사를 면제하고 정책 파일 검사는 그대로 한다. 도입 뒤 늘리지 않는다.
+- `version_files`(선택): 병합 직전에 `version`만 다시 올려도 같은 후보로 볼 JSON 파일 목록. 후보가 이 파일을 고쳤으면 영수증에 version 값을 뺀 보조 지문 `candidate.versionless`를 함께 싣고, CI는 기존 지문이나 보조 지문 중 하나가 맞으면 통과시킨다. 보조 지문도 나머지 내용과 «main보다 높음»은 확인한다. 이 항목 없이 발급한 영수증은 이전처럼 판정한다.
 
 ### 발급기의 임시 폴더와 공유 객체
 

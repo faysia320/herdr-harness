@@ -15,11 +15,11 @@ const policy = { version: 1, output: 'target/hh-verify/receipts', exempt_pr_max:
   platforms: { windows: { runner: 'host' }, linux: { runner: 'docker', image } },
   checks: { suite: { result: 'tap', steps } }, required: [{ checks: ['suite'], platforms: ['windows', 'linux'] }] };
 
-// PR 이벤트·actions/checkout(merge 커밋, fetch-depth 0)을 실제 Git으로 재현한다. 검증기는 release 없이 세 파일만 복사해 실행한다.
+// PR 이벤트·actions/checkout(merge 커밋, fetch-depth 0)을 실제 Git으로 재현한다. 검증기는 release 없이 네 파일만 복사해 실행한다.
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hh-receipt-ci-')), cwd = join(dir, 'repo'), tools = join(dir, 'tools');
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  for (const file of ['bin/verify-qa-receipt.mjs', 'core/qa-receipt-policy.cjs', 'core/dev14.cjs']) {
+  for (const file of ['bin/verify-qa-receipt.mjs', 'core/qa-receipt-policy.cjs', 'core/dev14.cjs', 'core/version-files.cjs']) {
     mkdirSync(dirname(join(tools, file)), { recursive: true });
     cpSync(join(root, file), join(tools, file));
   }
@@ -170,4 +170,30 @@ test('HH workflow: 두 필수 검사 이름을 유지하고 PR 이벤트에서 b
   // 영수증 검증·전체 시험·main push·nightly 사후 검사, 경로 필터·job skip이 없다.
   for (const forbidden of [/verify-qa-receipt/, /qa-receipt/, /^\s*push:/m, /schedule:/, /npm test/, /node --test/, /heavy/, /paths(?:-ignore)?:/, /^\s*if:/m, /concurrency:/])
     assert.doesNotMatch(workflow, forbidden);
+});
+
+test('CI 검증: 정책이 선언한 버전 파일은 QA 뒤 version만 다시 올려도 같은 후보로 본다', t => {
+  const f = fixture(t), plugin = 'plugins/a/plugin.json';
+  const manifest = (version, extra = {}) => JSON.stringify({ id: 'a', version, ...extra }, null, 2) + '\n';
+  const run = (...args) => { const r = spawnSync('git', args, { cwd: f.cwd, encoding: 'utf8' }); return r.stdout.includes('\0') ? r.stdout : r.stdout.trim(); };
+  f.git('switch', '-q', 'main');
+  f.write(plugin, manifest('0.2.8')); f.write('policy/qa-receipt.json', JSON.stringify({ ...policy, version_files: [plugin] }));
+  f.git('add', '-A'); f.git('commit', '-q', '-m', 'version base');
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', '-C', 'topic');
+  f.write(plugin, manifest('0.2.9', { label: 'QA' })); f.git('add', '-A'); f.git('commit', '-q', '-m', 'candidate');
+  const { digest, count, versionless } = candidateBinding(run, base, base, f.git('rev-parse', 'HEAD'), [plugin]);
+  assert.ok(versionless); assert.equal(candidateBinding(run, base, base, f.git('rev-parse', 'HEAD')).digest, digest);
+  const text = f.body({ ...f.receipt, base, candidate: { digest, count, versionless } });
+  const publish = (value, main) => {
+    f.git('switch', '-q', 'topic'); f.write(plugin, value); f.git('add', '-A');
+    const head = f.git('commit-tree', f.git('write-tree'), '-p', f.git('rev-parse', 'topic'), '-p', main, '-m', 'sync');
+    f.git('reset', '-q', '--hard'); f.checkout(head, main);
+    return f.verify({ head, base: main, text });
+  };
+  const main = f.advance(plugin, manifest('0.2.9'));
+  assert.equal(publish(manifest('0.2.10', { label: 'QA' }), main).status, 0);
+  // 버전 밖의 내용이 바뀌거나 main보다 높지 않은 버전은 같은 후보가 아니다.
+  assert.match(publish(manifest('0.2.10', { label: '다름' }), main).json.reasons[0], /후보 지문 불일치/);
+  assert.match(publish(manifest('0.2.9', { label: 'QA' }), main).json.reasons[0], /후보 지문 불일치/);
 });

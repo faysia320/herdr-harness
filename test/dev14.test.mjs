@@ -17,8 +17,8 @@ function fixture(t, mainPath='docs/readme.md', opts={}) {
   const root=fs.mkdtempSync(join(tmpdir(),'herdr-dev14-')), remote=join(root,'remote.git'), cwd=join(root,'repo');
   t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:3}));
   fs.mkdirSync(cwd);
-  function run(args, allow=false, blob=false) {
-    const r=spawnSync('git',args,{cwd,encoding:blob?null:'utf8',windowsHide:true});
+  function run(args, allow=false, blob=false, env) {
+    const r=spawnSync('git',args,{cwd,env,encoding:blob?null:'utf8',windowsHide:true});
     if (r.error || (r.status && !allow)) throw Error('git '+args.join(' ')+': '+r.stderr);
     return blob?{code:r.status,bytes:r.stdout}:{code:r.status,text:r.stdout.includes('\0')?r.stdout:r.stdout.trim()};
   }
@@ -28,23 +28,26 @@ function fixture(t, mainPath='docs/readme.md', opts={}) {
   git('config','core.autocrlf','false');
   fs.writeFileSync(join(cwd,'old.txt'),'delete me');
   for (const file of opts.baseFiles??[]) { fs.mkdirSync(join(cwd,file,'..'),{recursive:true}); fs.writeFileSync(join(cwd,file),'base '+file); }
+  for (const [file,v] of Object.entries(opts.versions??{})) { fs.mkdirSync(join(cwd,file,'..'),{recursive:true}); fs.writeFileSync(join(cwd,file),v.base); }
   git('add','-A'); git('commit','-m','base');
   const base=git('rev-parse','HEAD');
   git('switch','-c','topic');
   const bytes=Buffer.from([0,13,10,255,42]);
   const binary=opts.file??'payload with spaces.bin';
   fs.mkdirSync(join(cwd,binary,'..'),{recursive:true}); fs.writeFileSync(join(cwd,binary),bytes); git('rm','old.txt'); git('add','--',binary);
+  for (const [file,v] of Object.entries(opts.versions??{})) { fs.writeFileSync(join(cwd,file),v.qa); git('add','--',file); }
   git('update-index','--chmod=+x','--',binary); git('commit','-m','QA candidate');
   const head=git('rev-parse','HEAD'), tree=git('rev-parse','HEAD^{tree}');
   const candidate={head,x_base:base,paths:[
     {path:'old.txt',status:'DELETED',mode:null,sha256:null},
-    {path:binary,status:'A',mode:'100755',sha256:sha(bytes)}].sort((a,b)=>a.path<b.path?-1:1)};
+    {path:binary,status:'A',mode:'100755',sha256:sha(bytes)},
+    ...Object.entries(opts.versions??{}).map(([path,v])=>({path,status:'M',mode:'100644',sha256:sha(v.qa)}))].sort((a,b)=>a.path<b.path?-1:1)};
   candidate.fingerprint=sha(JSON.stringify({head,base,paths:candidate.paths.map(p=>[p.path,p.status,p.mode,p.sha256])}));
   git('push',remote,'topic','main');
   const mainDir=join(root,'main');
   git('worktree','add',mainDir,'main');
-  function advance(file) {
-    const dest=join(mainDir,file); fs.mkdirSync(join(dest,'..'),{recursive:true}); fs.writeFileSync(dest,'upstream');
+  function advance(file,text='upstream') {
+    const dest=join(mainDir,file); fs.mkdirSync(join(dest,'..'),{recursive:true}); fs.writeFileSync(dest,text);
     git('-C',mainDir,'add','--',file); git('-C',mainDir,'commit','-m','advance'); git('-C',mainDir,'push',remote,'main');
   }
   if (mainPath) advance(mainPath);
@@ -58,7 +61,7 @@ function fixture(t, mainPath='docs/readme.md', opts={}) {
     git('push',remote,m+':refs/heads/main');
     state.merged=m; state.finalHead=h;
   }
-  function exec(_,cmd,args,allow) {
+  function exec(_,cmd,args,allow,{env}={}) {
     if (cmd==='git') {
       if (args[0]==='remote') return {code:0,text:url};
       if (args[0]==='push') state.pushes++;
@@ -67,7 +70,7 @@ function fixture(t, mainPath='docs/readme.md', opts={}) {
       if (args[0]==='fetch' && args.includes('refs/pull/7/head')) {
         git('--git-dir='+remote,'update-ref','refs/pull/7/head',state.finalHead??tip('topic'));
       }
-      return run(local,allow,args[0]==='cat-file');
+      return run(local,allow,args[0]==='cat-file',env);
     }
     const call=args.join(' ');
     if (call.startsWith('pr view')) state.onView?.(++state.views);
@@ -291,4 +294,61 @@ test('QA 후보 지문은 독립 main 동기화·rebase 뒤에도 같고 후보 
   git('reset','-q','--hard',S2); write('keep.txt','edited after QA\n'); git('commit','-qam','edit');
   assert.notEqual(ci(git('rev-parse','HEAD'),git('rev-parse','HEAD~1^2')).digest,qa.digest);
   assert.throws(()=>candidateBinding(git,'main',B,H0),/SHA/);
+});
+
+const manifest=(version,extra={})=>JSON.stringify({id:'a',version,nested:{version:'9.9.9'},...extra},null,2)+'\n';
+const plugin='plugins/a/plugin.json', pkg='plugins/a/client/package.json';
+function versionFixture(t,qa='0.2.9') {
+  const f=fixture(t,null,{versions:{[plugin]:{base:manifest('0.2.8'),qa:manifest(qa,{label:'QA'})},[pkg]:{base:manifest('0.2.8'),qa:manifest(qa)}}});
+  f.input.dev14.versionFiles=[plugin,pkg];
+  const at=(ref,file)=>JSON.parse(f.git('--git-dir='+f.remote,'show',ref+':'+file));
+  return {...f,at,bump:v=>{f.advance(plugin,manifest(v));f.advance(pkg,manifest(v));}};
+}
+test('버전 줄만 겹치면 재QA 없이 main 다음 버전으로 올려 동기화하고 CI 뒤 병합·증명한다',t=>{
+  for (const strict of [false,true]) {
+    const f=versionFixture(t); f.state.strict=strict; f.bump('0.2.9');
+    const dirty=f.git('status','--porcelain');
+    assert.match(f.query({apply:false}).reasons[0],/버전 다시 올림/); assert.equal(f.state.pushes,0);
+    const first=f.query(); assert.deepEqual([first.phase,first.syncHead],['ci',f.tip('topic')]);
+    assert.deepEqual([f.at('topic',plugin),f.at('topic',pkg).version],[JSON.parse(manifest('0.2.10',{label:'QA'})),'0.2.10']);
+    // CI를 기다리는 사이 main이 또 같은 버전을 쓰면 한 번 더 올린다.
+    f.bump('0.2.10'); f.query(); assert.equal(f.at('topic',plugin).version,'0.2.11');
+    f.state.passed=true;
+    const proof=f.query(); assert.equal(proof.phase,'merged',JSON.stringify(proof)); assert.ok(proof.exactCandidate && proof.exactTree);
+    assert.deepEqual([f.at('main',plugin).version,f.at('main',plugin).label,f.state.pushes,f.state.merges],['0.2.11','QA',2,1]);
+    assert.equal(f.query({proofOnly:true,apply:false}).phase,'merged');
+    assert.equal(f.git('status','--porcelain'),dirty);
+  }
+});
+test('버전 밖의 겹침, 선언하지 않은 파일, 버전이 같은 채 병합된 결과는 그대로 재QA·차단한다',t=>{
+  const other=versionFixture(t); other.advance(plugin,manifest('0.2.9',{label:'main'}));
+  assert.match(other.query().reasons[0],/QA 경로 겹침: plugins\/a\/plugin\.json/); assert.equal(other.state.pushes,0);
+  const plain=versionFixture(t); delete plain.input.dev14.versionFiles; plain.bump('0.2.9');
+  assert.equal(plain.query().phase,'revalidate');
+  const broken=versionFixture(t); broken.bump('0.2.9'); broken.input.dev14.versionFiles=['../plugin.json'];
+  assert.throws(()=>broken.query(),/버전 파일은/);
+  const stale=versionFixture(t); stale.state.strict=false; stale.bump('0.2.9'); stale.query(); stale.state.passed=true;
+  stale.state.beforeMerge=()=>stale.bump('0.2.10');
+  assert.equal(stale.query().phase,'proof-blocked');
+});
+test('후보가 이미 더 높은 버전이면 그 값을 지키고, 버전을 올리지 않은 후보는 main 값을 받는다',t=>{
+  const high=versionFixture(t,'0.3.0'); high.bump('0.2.9'); high.query(); assert.equal(high.at('topic',plugin).version,'0.3.0');
+  const flat=fixture(t,null,{versions:{[plugin]:{base:manifest('0.2.8'),qa:manifest('0.2.8',{label:'QA'})}}});
+  flat.state.strict=false; flat.state.passed=true; flat.input.dev14.versionFiles=[plugin]; flat.advance(plugin,manifest('0.2.9'));
+  const proof=flat.query(); assert.equal(proof.phase,'merged',JSON.stringify(proof)); assert.equal(flat.state.pushes,0);
+  assert.deepEqual(JSON.parse(flat.git('--git-dir='+flat.remote,'show','main:'+plugin)),JSON.parse(manifest('0.2.9',{label:'QA'})));
+});
+test('QA 시작 점검: 겹침은 재구현 이유로, 실행 중 QA·찬 슬롯은 대기 이유로 나누고 30분 뒤에는 슬롯을 더 기다리지 않는다',t=>{
+  const { qaReady }=createRequire(import.meta.url)('../core/qa-ready.cjs');
+  const f=versionFixture(t), candidate=f.input.dev14.candidate, now=()=>Date.parse('2026-12-29T03:00:00Z');
+  const check=(input={},slot=true)=>qaReady({cwd:f.cwd,remote:f.remote,candidate,versionFiles:[plugin,pkg],...input},{slotFree:()=>slot,now});
+  assert.equal(check().ready,true);
+  f.bump('0.2.9'); f.advance('docs/free.md'); assert.deepEqual([check().ready,check().base],[true,f.tip('main')]);
+  assert.equal(check({versionFiles:[]}).main.length,2);
+  assert.deepEqual(check({running:['SW-2']},false).wait,['실행 중인 QA: SW-2','공용 검사 슬롯이 모두 사용 중']);
+  assert.equal(check({since:'2026-12-29T02:50:00Z'},false).ready,false);
+  assert.equal(check({since:'2026-12-29T02:30:00Z'},false).ready,true);
+  f.advance('payload with spaces.bin');
+  const r=check(); assert.deepEqual([r.ready,r.main,r.wait],[false,['최신 main과 후보 경로 겹침: payload with spaces.bin'],[]]);
+  assert.throws(()=>check({candidate:{}}),/기준 커밋/);
 });
